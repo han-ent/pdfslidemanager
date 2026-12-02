@@ -10,6 +10,10 @@ export const en = {
   privacyBadge: 'On this device · no upload',
   helpLink: 'Help',
   languageLabel: 'Language',
+  attributionLabel: 'Credit',
+  attributionPrefix: 'By',
+  attributionBlog: 'Official blog',
+  attributionRepository: 'han-ent on GitHub',
 
   dropEyebrow: 'PDF Slide Splitter',
   dropTitle: 'Drop a lecture PDF to split it into slides',

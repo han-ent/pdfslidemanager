@@ -10,6 +10,10 @@ export const ko = {
   privacyBadge: '업로드 없음 · 내 기기에서만 처리',
   helpLink: '안내',
   languageLabel: '언어',
+  attributionLabel: '만든 사람',
+  attributionPrefix: '원작',
+  attributionBlog: '공식 블로그',
+  attributionRepository: 'han-ent GitHub 저장소',
 
   dropEyebrow: 'PDF 슬라이드 나누기',
   dropTitle: '강의 PDF를 올려 슬라이드별로 나누세요',

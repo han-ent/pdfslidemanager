@@ -16,6 +16,8 @@ test.describe('English browser', () => {
     await expect(page).toHaveTitle('PDF Slide Splitter');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.getByRole('heading', { name: 'Drop a lecture PDF to split it into slides' })).toBeVisible();
+    await expect(page.getByTestId('site-footer')).toContainText('By');
+    await expect(page.getByTestId('attribution-blog')).toHaveCount(0);
     await expect.poll(() => storageKeys(page)).toEqual([]);
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -25,6 +27,7 @@ test.describe('English browser', () => {
     await expect(page).toHaveTitle('PDF 슬라이드 나누기');
     await expect(page.locator('html')).toHaveAttribute('lang', 'ko');
     await expect(page.getByRole('heading', { name: '강의 PDF를 올려 슬라이드별로 나누세요' })).toBeVisible();
+    await expect(page.getByTestId('site-footer')).toContainText('원작');
     await expect.poll(() => storageKeys(page)).toEqual(['pdfslidemanager.locale']);
 
     await page.reload();
