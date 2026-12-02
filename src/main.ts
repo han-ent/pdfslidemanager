@@ -7,6 +7,7 @@ import { readPdfFile, type LoadedPdf } from './pdf/load';
 import { renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
 import { initialState, reducer, type AppState } from './state/store';
 import type { AnalysisRenderMetadata, DetectionSource, LayoutPresetId, PagePlan } from './types';
+import { createAttributionFooter } from './ui/attribution';
 import { clear, element } from './ui/dom';
 import { createDropZone } from './ui/dropzone';
 import { createExportPanel, describeExportDisabledReason, installNoUploadNetworkGuard } from './ui/export';
@@ -79,6 +80,7 @@ function renderApp(): void {
         createPrivacyChecklist(),
       ]),
     );
+    app.append(createAttributionFooter());
     return;
   }
 
@@ -89,6 +91,7 @@ function renderApp(): void {
         element('div', { className: 'notice notice-error', text: ko.noPagePlan }),
       ]),
     );
+    app.append(createAttributionFooter());
     return;
   }
 
@@ -138,6 +141,7 @@ function renderApp(): void {
   const rail = app.querySelector<HTMLElement>('.thumbnail-rail');
   if (rail) syncThumbnailRailScroll(rail, railScrollTop, selectionChanged, restoreRailFocus);
   previousSelectedPageIndex = state.selectedPageIndex;
+  app.append(createAttributionFooter());
 
   void renderSelectedCanvas(selectedPage, generation);
 }

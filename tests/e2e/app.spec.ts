@@ -37,9 +37,13 @@ test('loads a local PDF, shows preview controls, overrides layouts, converts, an
   });
 
   await expect(page.getByTestId('dropzone')).toContainText('이 브라우저 안에서만');
+  await expect(page.getByTestId('site-footer')).toContainText('원작');
+  await expect(page.getByTestId('attribution-repository')).toHaveAttribute('href', 'https://github.com/han-ent/pdfslidemanager');
+  await expect(page.getByTestId('attribution-blog')).toHaveCount(0);
 
   await page.getByTestId('pdf-input').setInputFiles(resolve('tests/fixtures/generated/e2e-mixed.pdf'));
   await expect(page.getByTestId('workspace')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('site-footer')).toBeVisible();
   const overlay = page.getByTestId('crop-overlay');
   await expect(overlay).toBeVisible();
   await expect(overlay.locator('li')).toHaveCount(1);
