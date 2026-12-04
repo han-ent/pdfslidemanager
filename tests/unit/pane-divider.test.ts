@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clampRange,
   createPaneDivider,
@@ -6,7 +6,12 @@ import {
   nextPaneValueFromPointer,
   PANE_KEYBOARD_LARGE_STEP,
   PANE_KEYBOARD_STEP,
+  rowPreviewBounds,
 } from '../../src/ui/pane-divider';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('pane divider geometry', () => {
   it('grows the inspector when the vertical bar moves left', () => {
@@ -52,6 +57,14 @@ describe('pane divider geometry', () => {
     expect(nextPaneValueFromKey(340, 'column', 'Enter', false, bounds)).toBeNull();
     expect(clampRange(Number.NaN, 10, 20)).toBe(10);
   });
+
+  it('stops the mobile preview range where the page stops growing', () => {
+    expect(rowPreviewBounds(844, 475)).toEqual({ min: 180, max: 475 });
+    expect(rowPreviewBounds(844, 475).max).toBeLessThan(564);
+    expect(rowPreviewBounds(844, 146)).toEqual({ min: 98, max: 146 });
+    expect(rowPreviewBounds(844, 0)).toEqual({ min: 180, max: 564 });
+    expect(rowPreviewBounds(844, 800).max).toBe(564);
+  });
 });
 
 describe('pane divider control', () => {
@@ -79,6 +92,45 @@ describe('pane divider control', () => {
 
     divider.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
     expect(value).toBe(260);
+    divider.destroy();
+    divider.element.remove();
+  });
+
+  it('moves one full step for every key repeat before the spring catches up', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    let value = 340;
+    const divider = createPaneDivider({
+      reducedMotion: false,
+      getAxis: () => 'column',
+      getValue: () => value,
+      getBounds: () => ({ min: 260, max: 480 }),
+      onChange: (next) => {
+        value = next;
+      },
+      label: '미리보기와 설정 칸 나누기',
+      valueText: (size) => `설정 칸 ${size}픽셀`,
+    });
+    document.body.append(divider.element);
+
+    for (let index = 0; index < 4; index += 1) {
+      divider.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', repeat: index > 0 }));
+    }
+
+    let now = 0;
+    for (let guard = 0; guard < 90 && frames.length > 0; guard += 1) {
+      const batch = frames.splice(0, frames.length);
+      now += 16;
+      for (const frame of batch) frame(now);
+    }
+
+    expect(value).toBe(340 + 4 * PANE_KEYBOARD_STEP);
+    expect(divider.element.getAttribute('aria-valuenow')).toBe(String(340 + 4 * PANE_KEYBOARD_STEP));
+    expect(divider.element.getAttribute('aria-valuetext')).toBe(`설정 칸 ${340 + 4 * PANE_KEYBOARD_STEP}픽셀`);
     divider.destroy();
     divider.element.remove();
   });
