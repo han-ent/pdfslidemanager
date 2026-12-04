@@ -205,11 +205,14 @@ function createLanguageToggle(): HTMLElement {
     className: 'lang-toggle',
     attrs: { role: 'group', 'aria-label': ko.languageLabel, 'data-testid': 'language-toggle' },
   });
-  group.append(createLanguageButton('ko', '한', current === 'ko'), createLanguageButton('en', 'EN', current === 'en'));
+  group.append(
+    createLanguageButton('ko', ko.languageShortKo, ko.languageKorean, current === 'ko'),
+    createLanguageButton('en', ko.languageShortEn, ko.languageEnglish, current === 'en'),
+  );
   return group;
 }
 
-function createLanguageButton(locale: LocaleId, label: string, pressed: boolean): HTMLButtonElement {
+function createLanguageButton(locale: LocaleId, label: string, name: string, pressed: boolean): HTMLButtonElement {
   const button = element('button', {
     className: 'lang-option',
     text: label,
@@ -217,6 +220,7 @@ function createLanguageButton(locale: LocaleId, label: string, pressed: boolean)
       type: 'button',
       lang: locale,
       'aria-pressed': pressed ? 'true' : 'false',
+      'aria-label': name,
       'data-testid': `language-${locale}`,
     },
   });
