@@ -12,7 +12,9 @@ import { clear, element } from './ui/dom';
 import { createDropZone } from './ui/dropzone';
 import { createExportPanel, describeExportDisabledReason, installNoUploadNetworkGuard } from './ui/export';
 import { createInspectorPanel, type InspectorDraft } from './ui/page-range-editor';
-import { createPreviewStage, createThumbnailRail, renderExpectedOutputPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange } from './ui/preview';
+import { DEFAULT_COMPARE_POSITION } from './ui/compare-slider';
+import { createPaneDivider, DEFAULT_INSPECTOR_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type PaneBounds, type PaneDividerHandle } from './ui/pane-divider';
+import { createPreviewStage, createThumbnailRail, renderCompareCanvases, renderExpectedOutputPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
 
 declare global {
   interface Window {
@@ -47,11 +49,20 @@ let renderGeneration = 0;
 let railScrollTop = 0;
 let previousSelectedPageIndex = -1;
 let inspectorDraft: InspectorDraft = { scope: 'page', range: '', menuOpen: false };
+let inspectorWidth = DEFAULT_INSPECTOR_WIDTH;
+let previewHeight = 0;
+let comparePosition = DEFAULT_COMPARE_POSITION;
+let compareCropIndex = 0;
+let paneHandle: PaneDividerHandle | null = null;
 
 function resetTransientUi(): void {
   railScrollTop = 0;
   previousSelectedPageIndex = -1;
   inspectorDraft = { scope: 'page', range: '', menuOpen: false };
+  inspectorWidth = DEFAULT_INSPECTOR_WIDTH;
+  previewHeight = 0;
+  comparePosition = DEFAULT_COMPARE_POSITION;
+  compareCropIndex = 0;
 }
 
 function dispatch(action: Parameters<typeof reducer>[1]): void {
@@ -60,6 +71,8 @@ function dispatch(action: Parameters<typeof reducer>[1]): void {
 }
 
 function renderApp(): void {
+  paneHandle?.destroy();
+  paneHandle = null;
   renderGeneration += 1;
   const generation = renderGeneration;
   const existingRail = app.querySelector<HTMLElement>('.thumbnail-rail');
@@ -84,6 +97,7 @@ function renderApp(): void {
     return;
   }
 
+  if (state.selectedPageIndex !== previousSelectedPageIndex) compareCropIndex = 0;
   const selectedPage = state.pages[state.selectedPageIndex] ?? state.pages[0];
   if (!selectedPage) {
     app.append(
@@ -95,7 +109,10 @@ function renderApp(): void {
     return;
   }
 
+  if (compareCropIndex >= selectedPage.cropBoxes.length) compareCropIndex = 0;
   const workspace = element('main', { className: 'workspace', attrs: { 'data-testid': 'workspace' } });
+  workspace.style.setProperty('--inspector-width', `${Math.round(inspectorWidth)}px`);
+  if (previewHeight > 0) workspace.style.setProperty('--preview-max', `${Math.round(previewHeight)}px`);
   workspace.append(
     createThumbnailRail({
       pages: state.pages,
@@ -103,6 +120,12 @@ function renderApp(): void {
       onSelectPage: (pageIndex) => dispatch({ type: 'select-page', pageIndex }),
     }),
     createPreviewStage(selectedPage, {
+      selectedCropIndex: compareCropIndex,
+      comparePosition,
+      onComparePosition: (position) => {
+        comparePosition = position;
+      },
+      onSelectCropBox: handleSelectCrop,
       onUpdateCropBox: handleCropBoxUpdate,
       onUpdateCropBoxes: handleCropBoxesUpdate,
     }),
@@ -138,6 +161,15 @@ function renderApp(): void {
     ]),
   );
   app.append(workspace);
+  paneHandle = createPaneDivider({
+    getAxis: paneAxis,
+    getValue: paneValue,
+    getBounds: paneBounds,
+    onChange: applyPaneValue,
+    label: ko.paneDividerLabel,
+    valueText: (size) => (paneAxis() === 'row' ? ko.previewHeightValue(size) : ko.paneDividerValue(size)),
+  });
+  workspace.querySelector('.side-stack')?.before(paneHandle.element);
   const rail = app.querySelector<HTMLElement>('.thumbnail-rail');
   if (rail) syncThumbnailRailScroll(rail, railScrollTop, selectionChanged, restoreRailFocus);
   previousSelectedPageIndex = state.selectedPageIndex;
@@ -261,7 +293,11 @@ async function buildInitialPagePlans(pdf: LoadedPdf): Promise<PagePlan[]> {
     dispatch({ type: 'loading', message: ko.analyzingPage(index + 1, pdf.pageBoxes.length) });
     try {
       const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, 360);
-      pdf.pdfJsDocument.cleanup?.();
+      try {
+        await pdf.pdfJsDocument.cleanup?.();
+      } catch {
+        // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
+      }
       const suggestion = suggestLayoutFromImage(analysis.imageData, pageBox);
       pages.push(createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata));
     } catch {
@@ -306,12 +342,76 @@ async function renderSelectedCanvas(page: PagePlan, generation: number): Promise
     if (generation === renderGeneration) {
       syncPreviewSurfaceToCanvas(canvas);
       renderExpectedOutputPreviews(page, canvas, app);
+      renderCompareCanvases(page, canvas, compareCropIndex, app);
     }
   } catch (error) {
     if (generation === renderGeneration) {
       dispatch({ type: 'error', message: ko.previewFailed(getErrorMessage(error)) });
     }
   }
+}
+
+function paneAxis(): 'column' | 'row' {
+  return window.matchMedia('(max-width: 900px)').matches ? 'row' : 'column';
+}
+
+function paneValue(): number {
+  if (paneAxis() === 'row') {
+    if (previewHeight > 0) return previewHeight;
+    const frame = app.querySelector<HTMLElement>('.pdf-preview-frame');
+    const measured = frame?.getBoundingClientRect().height ?? 0;
+    return measured > 0 ? measured : 320;
+  }
+  return inspectorWidth;
+}
+
+function paneBounds(): PaneBounds {
+  if (paneAxis() === 'row') {
+    const max = Math.max(280, Math.min(640, window.innerHeight - 280));
+    return { min: 180, max };
+  }
+  const workspace = app.querySelector<HTMLElement>('.workspace');
+  const rail = workspace?.querySelector<HTMLElement>('.thumbnail-rail');
+  const workspaceWidth = workspace?.clientWidth ?? 0;
+  const railWidth = rail?.getBoundingClientRect().width ?? 70;
+  const available = workspaceWidth - railWidth - 14 - 12 * 3 - 300;
+  return { min: INSPECTOR_MIN_WIDTH, max: Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, available)) };
+}
+
+function applyPaneValue(value: number): void {
+  const workspace = app.querySelector<HTMLElement>('.workspace');
+  if (!workspace) return;
+  if (paneAxis() === 'row') {
+    previewHeight = value;
+    workspace.style.setProperty('--preview-max', `${Math.round(value)}px`);
+  } else {
+    inspectorWidth = value;
+    workspace.style.setProperty('--inspector-width', `${Math.round(value)}px`);
+  }
+  const canvas = app.querySelector<HTMLCanvasElement>('[data-testid="pdf-canvas"]');
+  if (canvas && canvas.width > 0 && canvas.height > 0) syncPreviewSurfaceToCanvas(canvas);
+}
+
+function handleSelectCrop(selection: PreviewCropSelection): void {
+  const page = state.pages[state.selectedPageIndex];
+  if (!page || page.pageIndex !== selection.pageIndex || selection.cropIndex === compareCropIndex) return;
+  if (selection.cropIndex < 0 || selection.cropIndex >= page.cropBoxes.length) return;
+  compareCropIndex = selection.cropIndex;
+  const stage = app.querySelector<HTMLElement>('.preview-stage');
+  if (!stage) return;
+  for (const item of stage.querySelectorAll<HTMLElement>('[data-testid="crop-overlay-item"]')) {
+    const selected = item.dataset.cropIndex === String(selection.cropIndex);
+    item.classList.toggle('is-selected', selected);
+    item.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  }
+  const cards = stage.querySelectorAll<HTMLElement>('[data-testid="expected-output-card"]');
+  cards.forEach((card, index) => card.classList.toggle('is-selected', index === selection.cropIndex));
+  const slider = stage.querySelector<HTMLElement>('[data-testid="compare-slider"]');
+  const caption = stage.querySelector<HTMLElement>('[data-testid="compare-caption"]');
+  if (slider) slider.dataset.cropIndex = String(selection.cropIndex);
+  if (caption) caption.textContent = ko.compareHint(selection.cropIndex + 1);
+  const canvas = stage.querySelector<HTMLCanvasElement>('[data-testid="pdf-canvas"]');
+  if (canvas && canvas.width > 0) renderCompareCanvases(page, canvas, compareCropIndex, stage);
 }
 
 function handleLayoutChange(layoutId: LayoutPresetId): void {
@@ -564,6 +664,7 @@ window.addEventListener('resize', () => {
     previewResizeFrame = 0;
     const canvas = app.querySelector<HTMLCanvasElement>('[data-testid="pdf-canvas"]');
     if (canvas && canvas.width > 0 && canvas.height > 0) syncPreviewSurfaceToCanvas(canvas);
+    paneHandle?.sync();
   });
 });
 

@@ -24,7 +24,7 @@ export interface PdfJsDocumentLike {
   readonly numPages: number;
   getPage(pageNumber: number): Promise<PdfJsPageLike>;
   destroy?: () => Promise<void> | void;
-  cleanup?(): void;
+  cleanup?(): void | Promise<void>;
 }
 
 export interface LoadedPdf {
