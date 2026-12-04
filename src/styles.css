@@ -601,7 +601,9 @@ select:disabled {
 .pdf-preview-frame {
   position: relative;
   display: grid;
-  min-height: 320px;
+  /* Hug the page. Height comes from the fitted bitmap, capped in
+     syncPreviewSurfaceToCanvas, so landscape pages are not padded to 320px. */
+  min-height: 0;
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--color-hairline);
@@ -612,8 +614,10 @@ select:disabled {
 .pdf-preview-page {
   position: relative;
   display: grid;
-  width: 100%;
-  place-items: stretch;
+  justify-self: center;
+  min-width: 0;
+  min-height: 0;
+  place-items: start center;
 }
 
 .pdf-canvas {
@@ -621,6 +625,8 @@ select:disabled {
      crop overlay always share one aspect-preserving rectangle (no object-fit letterboxing). */
   grid-area: 1 / 1;
   display: block;
+  min-width: 0;
+  min-height: 0;
   max-width: none;
   background: #ffffff;
 }
@@ -1478,10 +1484,6 @@ select:disabled {
     max-height: none;
     flex-direction: row;
     overflow-x: auto;
-  }
-
-  .pdf-preview-frame {
-    min-height: 0;
   }
 
   .preview-stage {

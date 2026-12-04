@@ -156,6 +156,7 @@ export function createCompareSlider(options: CompareSliderOptions): HTMLElement 
 
   let driver: SpringDriver | null = null;
   let dragging = false;
+  let commanded = clampUnit(options.position);
 
   const paint = (position: number): void => {
     const next = clampUnit(position);
@@ -202,23 +203,25 @@ export function createCompareSlider(options: CompareSliderOptions): HTMLElement 
     document.documentElement.classList.add('is-resizing-compare');
     frame.setPointerCapture?.(event.pointerId);
     handle.focus();
-    driver?.jump(positionFromEvent(event));
+    commanded = positionFromEvent(event);
+    driver?.jump(commanded);
     event.preventDefault();
   });
 
   frame.addEventListener('pointermove', (event) => {
     if (!dragging) return;
-    driver?.setTarget(positionFromEvent(event));
+    commanded = positionFromEvent(event);
+    driver?.setTarget(commanded);
   });
 
   frame.addEventListener('pointerup', stopDrag);
   frame.addEventListener('pointercancel', stopDrag);
 
   handle.addEventListener('keydown', (event) => {
-    const current = Number(root.dataset.position ?? options.position);
-    const next = nextSliderPosition(current, event.key, event.shiftKey);
+    const next = nextSliderPosition(commanded, event.key, event.shiftKey);
     if (next === null) return;
     event.preventDefault();
+    commanded = next;
     frame.classList.add('is-active');
     driver?.setTarget(next);
   });

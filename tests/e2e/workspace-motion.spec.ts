@@ -104,8 +104,13 @@ test('keeps the divider and comparison usable on a phone-sized viewport', async 
 
   await divider.focus();
   const before = Number(await divider.getAttribute('aria-valuenow'));
-  await page.keyboard.press('ArrowDown');
-  await expect.poll(async () => Number(await divider.getAttribute('aria-valuenow'))).toBe(before + 24);
+  const min = Number(await divider.getAttribute('aria-valuemin'));
+  const max = Number(await divider.getAttribute('aria-valuemax'));
+  const delta = max - before >= 24 ? 24 : -24;
+  await page.keyboard.press(delta > 0 ? 'ArrowDown' : 'ArrowUp');
+  const expected = Math.min(max, Math.max(min, before + delta));
+  expect(expected).not.toBe(before);
+  await expect.poll(async () => Number(await divider.getAttribute('aria-valuenow'))).toBe(expected);
 
   await expectNoHorizontalOverflow(page);
   expect(errors).toEqual([]);

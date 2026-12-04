@@ -13,8 +13,8 @@ import { createDropZone } from './ui/dropzone';
 import { createExportPanel, describeExportDisabledReason, installNoUploadNetworkGuard } from './ui/export';
 import { createInspectorPanel, type InspectorDraft } from './ui/page-range-editor';
 import { DEFAULT_COMPARE_POSITION } from './ui/compare-slider';
-import { createPaneDivider, DEFAULT_INSPECTOR_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, type PaneBounds, type PaneDividerHandle } from './ui/pane-divider';
-import { createPreviewStage, createThumbnailRail, renderCompareCanvases, renderExpectedOutputPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
+import { createPaneDivider, DEFAULT_INSPECTOR_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, rowPreviewBounds, type PaneBounds, type PaneDividerHandle } from './ui/pane-divider';
+import { createPreviewStage, createThumbnailRail, naturalPreviewCssHeight, renderCompareCanvases, renderExpectedOutputPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
 
 declare global {
   interface Window {
@@ -341,6 +341,7 @@ async function renderSelectedCanvas(page: PagePlan, generation: number): Promise
     await renderPdfPageToCanvas(loadedPdf.pdfJsDocument, page.pageNumber, canvas, 860);
     if (generation === renderGeneration) {
       syncPreviewSurfaceToCanvas(canvas);
+      paneHandle?.sync();
       renderExpectedOutputPreviews(page, canvas, app);
       renderCompareCanvases(page, canvas, compareCropIndex, app);
     }
@@ -358,17 +359,22 @@ function paneAxis(): 'column' | 'row' {
 function paneValue(): number {
   if (paneAxis() === 'row') {
     if (previewHeight > 0) return previewHeight;
-    const frame = app.querySelector<HTMLElement>('.pdf-preview-frame');
-    const measured = frame?.getBoundingClientRect().height ?? 0;
-    return measured > 0 ? measured : 320;
+    const canvas = app.querySelector<HTMLCanvasElement>('[data-testid="pdf-canvas"]');
+    const styled = canvas ? Number.parseFloat(canvas.style.height) : Number.NaN;
+    if (styled > 0) return Math.round(styled);
+    return paneBounds().min;
   }
   return inspectorWidth;
 }
 
 function paneBounds(): PaneBounds {
   if (paneAxis() === 'row') {
-    const max = Math.max(280, Math.min(640, window.innerHeight - 280));
-    return { min: 180, max };
+    const canvas = app.querySelector<HTMLCanvasElement>('[data-testid="pdf-canvas"]');
+    const frame = app.querySelector<HTMLElement>('.pdf-preview-frame');
+    const natural = canvas && frame && canvas.width > 0 && canvas.height > 0
+      ? naturalPreviewCssHeight({ width: canvas.width, height: canvas.height }, frame.clientWidth, window.devicePixelRatio || 1)
+      : 0;
+    return rowPreviewBounds(window.innerHeight, natural);
   }
   const workspace = app.querySelector<HTMLElement>('.workspace');
   const rail = workspace?.querySelector<HTMLElement>('.thumbnail-rail');

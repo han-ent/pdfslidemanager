@@ -252,6 +252,27 @@ export function fitPreviewDisplaySize(bitmap: Pick<PdfBox, 'width' | 'height'>, 
   return { width: roundCssPx(width), height: roundCssPx(height) };
 }
 
+/** CSS height of the page when it fills `frameWidth` and nothing caps the height. */
+export function naturalPreviewCssHeight(bitmap: Pick<PdfBox, 'width' | 'height'>, frameWidth: number, devicePixelRatio = 1): number {
+  if (!(bitmap.width > 0) || !(bitmap.height > 0) || !(frameWidth > 0)) return 0;
+  const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const naturalWidth = bitmap.width / ratio;
+  const maxWidth = Math.min(frameWidth, naturalWidth);
+  return maxWidth * (bitmap.height / bitmap.width);
+}
+
+/**
+ * Height cap for the preview bitmap.
+ * A user-chosen height (`--preview-max`) is the cap, so a drag can grow past the
+ * mobile budget. The budget only applies before the user resizes.
+ */
+export function resolvePreviewMaxHeight(viewportHeight: number, budget: number, customMax: number): number {
+  const viewportCap = viewportHeight > 0 ? Math.max(MIN_PREVIEW_MAX_HEIGHT, viewportHeight - PREVIEW_VERTICAL_CHROME) : 0;
+  if (customMax > 0) return customMax;
+  if (budget > 0) return viewportCap > 0 ? Math.min(viewportCap, budget) : budget;
+  return viewportCap;
+}
+
 export function syncPreviewSurfaceToCanvas(canvas: HTMLCanvasElement): void {
   const pageSurface = canvas.closest<HTMLElement>('.pdf-preview-page');
   const overlay = pageSurface?.querySelector<HTMLElement>('.crop-overlay');
@@ -264,14 +285,9 @@ export function syncPreviewSurfaceToCanvas(canvas: HTMLCanvasElement): void {
   const naturalWidth = canvas.width / ratio;
   const maxWidth = naturalWidth > 0 ? Math.min(frameWidth, naturalWidth) : frameWidth;
   const viewportHeight = typeof window === 'undefined' ? 0 : window.innerHeight;
-  let maxHeight = viewportHeight > 0 ? Math.max(MIN_PREVIEW_MAX_HEIGHT, viewportHeight - PREVIEW_VERTICAL_CHROME) : 0;
   const budget = readPositiveCssPx(stage, '--preview-budget');
   const customMax = readPositiveCssPx(stage, '--preview-max');
-  const caps = [budget, customMax].filter((value) => value > 0);
-  if (caps.length > 0) {
-    const cap = Math.min(...caps);
-    maxHeight = maxHeight > 0 ? Math.min(maxHeight, cap) : cap;
-  }
+  const maxHeight = resolvePreviewMaxHeight(viewportHeight, budget, customMax);
   const size = fitPreviewDisplaySize({ width: canvas.width, height: canvas.height }, { maxWidth, maxHeight });
   if (size.width <= 0 || size.height <= 0) return;
   const width = `${size.width}px`;

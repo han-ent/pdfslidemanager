@@ -33,6 +33,25 @@ export function nextPaneValueFromPointer(args: {
   return clampRange(args.startValue + delta, args.min, args.max);
 }
 
+export const ROW_PREVIEW_MIN_HEIGHT = 180;
+export const ROW_PREVIEW_SHORT_MIN_HEIGHT = 96;
+
+/**
+ * Vertical range of preview heights the bitmap can actually show.
+ * The max is the page's width-fitted height (also capped to the viewport), so the
+ * handle does not keep moving after the page has stopped growing.
+ */
+export function rowPreviewBounds(viewportHeight: number, naturalHeight: number): PaneBounds {
+  const viewportMax = Math.max(280, Math.min(640, Math.max(0, viewportHeight) - 280));
+  if (!(naturalHeight > 0)) return { min: ROW_PREVIEW_MIN_HEIGHT, max: Math.max(ROW_PREVIEW_MIN_HEIGHT, viewportMax) };
+  const max = Math.min(viewportMax, Math.max(1, Math.round(naturalHeight)));
+  let min = Math.min(ROW_PREVIEW_MIN_HEIGHT, max);
+  if (max - min < PANE_KEYBOARD_STEP && max > ROW_PREVIEW_SHORT_MIN_HEIGHT) {
+    min = Math.max(ROW_PREVIEW_SHORT_MIN_HEIGHT, max - PANE_KEYBOARD_STEP * 2);
+  }
+  return { min, max };
+}
+
 export function nextPaneValueFromKey(
   current: number,
   axis: PaneAxis,
@@ -87,6 +106,9 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
   let pointer: { axis: PaneAxis; startValue: number; startClient: number } | null = null;
   let notifyNext = true;
   let lastNotified = Number.NaN;
+  // Held keys repeat before the spring reaches the previous target. Step from this
+  // command so each repeat moves one full step, the same as a separate press.
+  let commanded = Number.NaN;
 
   const write = (value: number, notify: boolean): void => {
     const bounds = options.getBounds();
@@ -120,7 +142,10 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
   const initialValue = options.getValue();
   const initialBounds = options.getBounds();
   const initialClamped = clampRange(initialValue, initialBounds.min, initialBounds.max);
-  write(initialClamped, Math.abs(initialClamped - initialValue) >= 1);
+  commanded = initialClamped;
+  notifyNext = Math.abs(initialClamped - initialValue) >= 1;
+  driver.jump(initialClamped);
+  notifyNext = true;
 
   const releasePointer = (): void => {
     pointer = null;
@@ -132,6 +157,7 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
     if (event.button !== 0) return;
     const axis = options.getAxis();
     const startValue = options.getValue();
+    commanded = startValue;
     pointer = { axis, startValue, startClient: axis === 'column' ? event.clientX : event.clientY };
     notifyNext = false;
     driver?.jump(startValue);
@@ -146,14 +172,15 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
     if (!pointer) return;
     const client = pointer.axis === 'column' ? event.clientX : event.clientY;
     const bounds = options.getBounds();
-    driver?.setTarget(nextPaneValueFromPointer({
+    commanded = nextPaneValueFromPointer({
       axis: pointer.axis,
       startValue: pointer.startValue,
       startClient: pointer.startClient,
       client,
       min: bounds.min,
       max: bounds.max,
-    }));
+    });
+    driver?.setTarget(commanded);
   });
 
   host.addEventListener('pointerup', releasePointer);
@@ -161,9 +188,12 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
 
   host.addEventListener('keydown', (event) => {
     const bounds = options.getBounds();
-    const next = nextPaneValueFromKey(options.getValue(), options.getAxis(), event.key, event.shiftKey, bounds);
+    const base = Number.isFinite(commanded) ? commanded : options.getValue();
+    const next = nextPaneValueFromKey(base, options.getAxis(), event.key, event.shiftKey, bounds);
     if (next === null) return;
     event.preventDefault();
+    commanded = next;
+    host.classList.add('is-active');
     driver?.setTarget(next);
   });
 
@@ -177,6 +207,7 @@ export function createPaneDivider(options: PaneDividerOptions): PaneDividerHandl
       const bounds = options.getBounds();
       const current = options.getValue();
       const next = clampRange(current, bounds.min, bounds.max);
+      commanded = next;
       notifyNext = Math.abs(next - current) >= 1;
       driver?.jump(next);
       notifyNext = true;

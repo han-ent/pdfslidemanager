@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   compareClipInset,
   containRect,
@@ -70,4 +70,42 @@ describe('comparison slider control', () => {
     expect(handle?.getAttribute('aria-valuenow')).toBe('0');
     slider.remove();
   });
+
+  it('keeps a full step for each key repeat while the spring is still moving', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const slider = createCompareSlider({
+      position: 40,
+      reducedMotion: false,
+      regionLabel: '원본과 출력 비교',
+      beforeLabel: '원본',
+      afterLabel: '출력',
+      handleLabel: '비교 막대',
+      caption: '출력 1',
+      captionId: 'compare-caption-repeat',
+      valueText: (position) => `원본 ${position}%`,
+      onPosition: () => {},
+    });
+    document.body.append(slider);
+    const handle = slider.querySelector<HTMLElement>('[data-testid="compare-handle"]');
+    for (let index = 0; index < 4; index += 1) {
+      handle?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', repeat: index > 0 }));
+    }
+    let now = 0;
+    for (let guard = 0; guard < 90 && frames.length > 0; guard += 1) {
+      const batch = frames.splice(0, frames.length);
+      now += 16;
+      for (const frame of batch) frame(now);
+    }
+    expect(handle?.getAttribute('aria-valuenow')).toBe(String(40 + 4 * SLIDER_KEYBOARD_STEP));
+    slider.remove();
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
