@@ -5,7 +5,6 @@ export {
   applyDocumentLocale,
   getLocale,
   ko,
-  localeFromLanguage,
   resetLocaleForTests,
   resolveLocale,
   setLocale,

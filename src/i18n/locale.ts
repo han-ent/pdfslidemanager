@@ -14,15 +14,19 @@ let explicitLocale: LocaleId | null = null;
 let detectedLocale: LocaleId | null = null;
 const listeners = new Set<() => void>();
 
-/** `ko` and `ko-*` are Korean. Every other tag, including a missing one, is English. */
-export function localeFromLanguage(language: string | null | undefined): LocaleId {
-  const tag = (language ?? '').trim().toLowerCase();
-  return tag === 'ko' || tag.startsWith('ko-') ? 'ko' : 'en';
+function normalizeLocale(value: string | null | undefined): LocaleId | null {
+  const tag = (value ?? '').trim().toLowerCase();
+  if (tag === 'ko' || tag === 'en') return tag;
+  return null;
 }
 
-export function resolveLocale(language: string | null | undefined, stored: string | null | undefined): LocaleId {
-  if (stored === 'ko' || stored === 'en') return stored;
-  return localeFromLanguage(language);
+/**
+ * Korean is the default. A stored choice overrides that, and `?lang=ko` or
+ * `?lang=en` overrides the stored choice for this address. Browser language
+ * is not used, so a first visit looks the same as the Korean site.
+ */
+export function resolveLocale(stored: string | null | undefined, query?: string | null): LocaleId {
+  return normalizeLocale(query) ?? normalizeLocale(stored) ?? 'ko';
 }
 
 function readStoredLocale(): LocaleId | null {
@@ -42,11 +46,34 @@ function writeStoredLocale(locale: LocaleId): void {
   }
 }
 
+function readQueryLocale(): LocaleId | null {
+  if (typeof location === 'undefined') return null;
+  try {
+    return normalizeLocale(new URLSearchParams(location.search).get('lang'));
+  } catch {
+    return null;
+  }
+}
+
+/** Drop `lang` from the address so a later reload follows the stored choice. */
+function forgetLangQuery(): void {
+  if (typeof location === 'undefined' || typeof history === 'undefined') return;
+  try {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('lang')) return;
+    params.delete('lang');
+    const query = params.toString();
+    const next = `${location.pathname}${query ? `?${query}` : ''}${location.hash}`;
+    history.replaceState(history.state, '', next);
+  } catch {
+    // The in-memory choice still applies when history is blocked.
+  }
+}
+
 export function getLocale(): LocaleId {
   if (explicitLocale) return explicitLocale;
   if (detectedLocale) return detectedLocale;
-  const language = typeof navigator === 'undefined' ? null : navigator.language;
-  detectedLocale = resolveLocale(language, readStoredLocale());
+  detectedLocale = resolveLocale(readStoredLocale(), readQueryLocale());
   return detectedLocale;
 }
 
@@ -55,6 +82,7 @@ export function setLocale(next: LocaleId): void {
   explicitLocale = next;
   detectedLocale = next;
   writeStoredLocale(next);
+  forgetLangQuery();
   applyDocumentLocale();
   if (previous === next) return;
   for (const listener of [...listeners]) listener();

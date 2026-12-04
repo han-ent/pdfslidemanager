@@ -6,7 +6,7 @@
 
 > Browser-only PDF slide splitter. Files stay on the user's device. [Open the app](https://han-ent.github.io/pdfslidemanager/).
 
-오른쪽 위의 **한/EN**으로 언어를 바꿉니다. 선택한 언어만 이 브라우저에 기억되고, PDF와 자르기 정보는 저장하지 않습니다.
+오른쪽 위의 **한/EN**으로 언어를 바꿉니다. 처음 열면 한국어입니다. 선택한 언어만 이 브라우저에 기억되고, PDF와 자르기 정보는 저장하지 않습니다. 주소에 `?lang=en` 또는 `?lang=ko`를 붙이면 그 주소에서는 저장된 선택보다 그 언어가 우선합니다.
 
 ## 주요 기능
 
