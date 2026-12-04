@@ -102,6 +102,7 @@ test('mobile divider drag changes the preview across its whole range', async ({ 
     if (!previous || !current) continue;
     expect(current.now).toBeGreaterThan(previous.now);
     expect(current.canvasHeight).toBeGreaterThan(previous.canvasHeight + 8);
+    expect(Math.abs(current.canvasHeight - current.now)).toBeLessThan(3);
     expect(current.text).toContain(String(current.now));
   }
   const tallest = growing.at(-1);

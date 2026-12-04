@@ -1543,8 +1543,10 @@ html.is-resizing-compare * {
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
+    /* `none`, not a short duration. Duration alone leaves transition-property at
+       its initial value, `all`, so height and width still animate. The preview
+       then stays one frame behind the divider value. */
+    transition: none !important;
+    animation: none !important;
   }
 }
