@@ -70,7 +70,18 @@ export function applyDocumentLocale(): void {
   const messages = catalogs[getLocale()];
   document.documentElement.lang = messages.htmlLang;
   document.title = messages.appTitle;
-  document.querySelector('meta[name="description"]')?.setAttribute('content', messages.metaDescription);
+  const locale = messages.htmlLang === 'ko' ? 'ko_KR' : 'en_US';
+  setMetaContent('meta[name="description"]', messages.metaDescription);
+  setMetaContent('meta[property="og:title"]', messages.appTitle);
+  setMetaContent('meta[property="og:description"]', messages.metaDescription);
+  setMetaContent('meta[property="og:site_name"]', messages.appTitle);
+  setMetaContent('meta[property="og:locale"]', locale);
+  setMetaContent('meta[name="twitter:title"]', messages.appTitle);
+  setMetaContent('meta[name="twitter:description"]', messages.metaDescription);
+}
+
+function setMetaContent(selector: string, content: string): void {
+  document.querySelector(selector)?.setAttribute('content', content);
 }
 
 /** Drops the in-memory choice and the stored language preference. */

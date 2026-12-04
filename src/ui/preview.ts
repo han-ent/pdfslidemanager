@@ -2,6 +2,7 @@ import { ko } from '../i18n';
 import type { CropBox, PageBox, PagePlan, PdfBox } from '../types';
 import { A4_LANDSCAPE_PAGE, fitCropWithinA4Landscape } from '../pdf/convert';
 import { pdfBoxToVisualRect, visualPageSize, visualRectToPdfBox } from '../pdf/grid';
+import { coverRect, createCompareSlider, DEFAULT_COMPARE_POSITION } from './compare-slider';
 import { element } from './dom';
 
 type CropInteraction = 'keyboard' | 'move' | 'resize';
@@ -10,6 +11,8 @@ type ResizeHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 type VisualSize = Pick<PdfBox, 'width' | 'height'>;
 
 const MIN_VISUAL_CROP_SIZE = 4;
+const COMPARE_BITMAP_WIDTH = 840;
+const COMPARE_BITMAP_HEIGHT = 594;
 const KEYBOARD_NUDGE = 1;
 const KEYBOARD_LARGE_NUDGE = 10;
 const OUTPUT_PREVIEW_CANVAS_WIDTH = 420;
@@ -58,6 +61,8 @@ export interface ExpectedOutputPreviewGeometry {
 
 export interface PreviewStageOptions {
   selectedCropIndex?: number;
+  comparePosition?: number;
+  onComparePosition?(position: number): void;
   onSelectCropBox?(selection: PreviewCropSelection): void;
   onUpdateCropBox?(change: PreviewCropBoxChange): void;
   onUpdateCropBoxes?(change: PreviewCropBoxesChange): void;
@@ -169,7 +174,27 @@ export function createPreviewStage(page: PagePlan, options: PreviewStageOptions 
   }
   pageSurface.append(canvas, overlay);
   frame.append(pageSurface);
-  stage.append(frame);
+  const visuals = element('div', { className: 'preview-visuals' });
+  visuals.append(frame);
+  if (cropCount > 0) {
+    const safeIndex = clampCropIndex(options.selectedCropIndex ?? 0, cropCount);
+    const slider = createCompareSlider({
+      position: options.comparePosition ?? DEFAULT_COMPARE_POSITION,
+      regionLabel: ko.compareRegionLabel,
+      beforeLabel: ko.compareBefore,
+      afterLabel: ko.compareAfter,
+      handleLabel: ko.compareHandleLabel,
+      caption: ko.compareHint(safeIndex + 1),
+      captionId: `compare-caption-page-${page.pageNumber}`,
+      valueText: (value) => ko.compareValue(value),
+      onPosition: (position) => {
+        options.onComparePosition?.(position);
+      },
+    });
+    slider.dataset.cropIndex = String(safeIndex);
+    visuals.append(slider);
+  }
+  stage.append(visuals);
   stage.append(createExpectedOutputPreview(page, options));
   stage.append(element('p', {
     className: 'sr-preview-summary visually-hidden',
@@ -232,13 +257,21 @@ export function syncPreviewSurfaceToCanvas(canvas: HTMLCanvasElement): void {
   const overlay = pageSurface?.querySelector<HTMLElement>('.crop-overlay');
   if (!pageSurface || !overlay) return;
   const frame = pageSurface.closest<HTMLElement>('.pdf-preview-frame') ?? pageSurface.parentElement;
+  const stage = canvas.closest<HTMLElement>('.preview-stage');
   const frameWidth = frame?.clientWidth ?? 0;
   const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
   // Never upscale past the rendered bitmap's CSS size (keeps text crisp, same as before).
   const naturalWidth = canvas.width / ratio;
   const maxWidth = naturalWidth > 0 ? Math.min(frameWidth, naturalWidth) : frameWidth;
   const viewportHeight = typeof window === 'undefined' ? 0 : window.innerHeight;
-  const maxHeight = viewportHeight > 0 ? Math.max(MIN_PREVIEW_MAX_HEIGHT, viewportHeight - PREVIEW_VERTICAL_CHROME) : 0;
+  let maxHeight = viewportHeight > 0 ? Math.max(MIN_PREVIEW_MAX_HEIGHT, viewportHeight - PREVIEW_VERTICAL_CHROME) : 0;
+  const budget = readPositiveCssPx(stage, '--preview-budget');
+  const customMax = readPositiveCssPx(stage, '--preview-max');
+  const caps = [budget, customMax].filter((value) => value > 0);
+  if (caps.length > 0) {
+    const cap = Math.min(...caps);
+    maxHeight = maxHeight > 0 ? Math.min(maxHeight, cap) : cap;
+  }
   const size = fitPreviewDisplaySize({ width: canvas.width, height: canvas.height }, { maxWidth, maxHeight });
   if (size.width <= 0 || size.height <= 0) return;
   const width = `${size.width}px`;
@@ -253,6 +286,12 @@ export function syncPreviewSurfaceToCanvas(canvas: HTMLCanvasElement): void {
 
 function roundCssPx(value: number): number {
   return Math.floor(value * 100) / 100;
+}
+
+function readPositiveCssPx(element: HTMLElement | null, name: string): number {
+  if (!element || typeof getComputedStyle !== 'function') return 0;
+  const value = Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
+  return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 export function renderExpectedOutputPreviewCanvas(
@@ -291,6 +330,79 @@ export function renderExpectedOutputPreviewCanvas(
     geometry.drawWidth,
     geometry.drawHeight,
   );
+}
+
+export function renderCompareCanvases(
+  page: PagePlan,
+  sourceCanvas: HTMLCanvasElement,
+  cropIndex: number,
+  root: ParentNode = document,
+): void {
+  const before = root.querySelector<HTMLCanvasElement>('[data-testid="compare-before"]');
+  const after = root.querySelector<HTMLCanvasElement>('[data-testid="compare-after"]');
+  const crop = page.cropBoxes[cropIndex];
+  if (!before || !after || !crop) return;
+  paintCompareCanvas(sourceCanvas, before, crop, page.pageBox, 'source');
+  paintCompareCanvas(sourceCanvas, after, crop, page.pageBox, 'output');
+}
+
+function paintCompareCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  targetCanvas: HTMLCanvasElement,
+  crop: CropBox,
+  pageBox: PageBox,
+  mode: 'source' | 'output',
+): void {
+  targetCanvas.width = COMPARE_BITMAP_WIDTH;
+  targetCanvas.height = COMPARE_BITMAP_HEIGHT;
+  const context = targetCanvas.getContext('2d');
+  if (!context) return;
+  context.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+  const geometry = expectedOutputPreviewGeometry(
+    { width: sourceCanvas.width, height: sourceCanvas.height },
+    crop,
+    pageBox,
+    { width: targetCanvas.width, height: targetCanvas.height },
+  );
+  if (geometry.sourceWidth <= 0 || geometry.sourceHeight <= 0) return;
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  if (mode === 'output') {
+    if (geometry.drawWidth <= 0 || geometry.drawHeight <= 0) return;
+    context.drawImage(
+      sourceCanvas,
+      geometry.sourceX,
+      geometry.sourceY,
+      geometry.sourceWidth,
+      geometry.sourceHeight,
+      geometry.drawX,
+      geometry.drawY,
+      geometry.drawWidth,
+      geometry.drawHeight,
+    );
+    return;
+  }
+  const fitted = coverRect(geometry.sourceWidth, geometry.sourceHeight, targetCanvas.width, targetCanvas.height);
+  if (fitted.width <= 0 || fitted.height <= 0) return;
+  context.drawImage(
+    sourceCanvas,
+    geometry.sourceX,
+    geometry.sourceY,
+    geometry.sourceWidth,
+    geometry.sourceHeight,
+    fitted.x,
+    fitted.y,
+    fitted.width,
+    fitted.height,
+  );
+}
+
+function clampCropIndex(index: number, cropCount: number): number {
+  if (cropCount <= 0) return 0;
+  if (!Number.isInteger(index) || index < 0) return 0;
+  return Math.min(index, cropCount - 1);
 }
 
 export function expectedOutputPreviewGeometry(
@@ -379,7 +491,8 @@ function createExpectedOutputPreview(page: PagePlan, options: PreviewStageOption
         'aria-label': ko.deleteSlide(cropIndex + 1),
       },
     });
-    deleteButton.addEventListener('click', () => {
+    deleteButton.addEventListener('click', (event) => {
+      event.stopPropagation();
       options.onUpdateCropBoxes?.({
         pageIndex: page.pageIndex,
         cropBoxes: removeCropBoxAt(page.cropBoxes, cropIndex),
@@ -389,7 +502,7 @@ function createExpectedOutputPreview(page: PagePlan, options: PreviewStageOption
     });
 
     const item = element('li', {
-      className: 'expected-output-card',
+      className: options.selectedCropIndex === cropIndex ? 'expected-output-card is-selected' : 'expected-output-card',
       attrs: {
         draggable: 'true',
         'data-testid': 'expected-output-card',
@@ -404,6 +517,10 @@ function createExpectedOutputPreview(page: PagePlan, options: PreviewStageOption
         deleteButton,
       ]),
     ]);
+    item.addEventListener('click', (event) => {
+      if ((event.target as Element | null)?.closest('button')) return;
+      options.onSelectCropBox?.({ pageIndex: page.pageIndex, cropIndex, cropBox: crop });
+    });
     item.addEventListener('dragstart', (event) => {
       draggedCropIndex = cropIndex;
       item.classList.add('is-dragging');
