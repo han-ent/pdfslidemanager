@@ -9,6 +9,7 @@ export interface PdfJsPageLike {
   readonly rotate?: number;
   getViewport(options: { scale: number; rotation?: number }): PdfJsViewportLike;
   render(options: { canvasContext: CanvasRenderingContext2D; viewport: PdfJsViewportLike }): { promise: Promise<void> };
+  getOperatorList?(): Promise<{ fnArray: ArrayLike<number>; argsArray: unknown[] }>;
   cleanup?(resetStats?: boolean): void;
 }
 

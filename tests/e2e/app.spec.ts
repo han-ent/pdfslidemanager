@@ -72,12 +72,16 @@ test('loads a local PDF, shows preview controls, overrides layouts, converts, an
   const expectedOutputCard = page.getByTestId('expected-output-canvas').first();
   await expect.poll(async () => expectedOutputCard.evaluate((canvas) => {
     const typedCanvas = canvas as HTMLCanvasElement;
+    const cssWidth = typedCanvas.clientWidth;
+    const ratio = Math.max(2, window.devicePixelRatio || 1);
+    const aspect = typedCanvas.width / typedCanvas.height;
     return {
       width: typedCanvas.width,
       height: typedCanvas.height,
-      ratio: Number((typedCanvas.width / typedCanvas.height).toFixed(3)),
+      sharp: cssWidth > 0 && typedCanvas.width >= Math.round(cssWidth * ratio) - 1,
+      aspectOk: Math.abs(aspect - 841.89 / 595.28) < 0.01,
     };
-  })).toMatchObject({ width: 420, height: 297, ratio: 1.414 });
+  })).toMatchObject({ sharp: true, aspectOk: true });
   const expectedOutputCards = page.getByTestId('expected-output-card');
   const secondCardCropX = await expectedOutputCards.nth(1).getAttribute('data-crop-x');
   expect(secondCardCropX).toBeTruthy();

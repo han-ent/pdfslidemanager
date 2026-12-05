@@ -8,6 +8,7 @@ import type {
   PageBox,
   PdfBox,
 } from '../types';
+import { detectGutterCardGrid, expandAnalysisRectToFrame, grayBuffer, inkCoverage, INK_COVERAGE_READY, isBlankAnalysisRect, isThinFramePixel, reindexCrops } from './card-grid';
 
 export interface ProjectionLayoutDetection extends DetectionMetadata {
   reason: string;
@@ -26,44 +27,28 @@ interface RunDetectionOptions {
 }
 
 const FOREGROUND_RGB_SUM_THRESHOLD = 735;
-const FRAME_RGB_SUM_THRESHOLD = 420;
 const MAX_FRAME_LINE_CANDIDATES = 80;
 const MAX_FRAME_INTERVAL_CANDIDATES = 4_096;
 
 export function detectProjectionLayout(imageData: ImageData, pageBox: PageBox): ProjectionLayoutDetection {
+  return finalizeDetectedLayout(detectProjectionLayoutRaw(imageData, pageBox), imageData);
+}
+
+function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): ProjectionLayoutDetection {
   const profile = createProjectionProfile(imageData);
   const render = createRenderMetadata(imageData, pageBox);
   const xRuns = findAxisRuns(projectAxis(profile, 'x'), profile.width);
   const yRuns = findAxisRuns(projectAxis(profile, 'y'), profile.height);
   const warnings: DetectionWarning[] = [];
 
+  const gutterGrid = detectGutterCardGrid(imageData);
+  if (gutterGrid) {
+    return gridDetection(gutterGrid, imageData, pageBox, render, warnings);
+  }
+
   const framedGrid = detectFramedGrid(imageData);
   if (framedGrid) {
-    const contentRect = analysisContentRect(framedGrid.xRuns, framedGrid.yRuns);
-    const offCenter = isOffCenter(contentRect, imageData);
-    if (offCenter) {
-      warnings.push({
-        code: 'off-center-grid',
-        message: 'Detected crop rectangles follow the foreground grid bounds instead of the full page, avoiding a blank outer margin.',
-      });
-    }
-    const layoutId = layoutFromProjection(framedGrid.columns, framedGrid.rows);
-    return detection({
-      layoutId,
-      confidence: 'high',
-      score: offCenter ? 0.88 : 0.94,
-      columns: framedGrid.columns,
-      rows: framedGrid.rows,
-      warnings,
-      render,
-      xRuns: framedGrid.xRuns,
-      yRuns: framedGrid.yRuns,
-      cropRects: createCropRects(framedGrid.xRuns, framedGrid.yRuns, imageData, pageBox),
-      outcome: framedGrid.columns === 1 && framedGrid.rows === 1 ? 'one-up' : 'detected-grid',
-      reason: `Projection profile detected ${framedGrid.columns} column(s) by ${framedGrid.rows} row(s) slide frame grid.`,
-      analysisContentRect: contentRect,
-      visualContentRect: analysisRectToVisualRect(contentRect, imageData, pageBox),
-    });
+    return gridDetection(framedGrid, imageData, pageBox, render, warnings);
   }
 
   if (xRuns.length === 0 || yRuns.length === 0) {
@@ -209,6 +194,81 @@ export function geometryFallbackDetection(pageBox: PageBox, layoutId: LayoutPres
   });
 }
 
+function gridDetection(
+  grid: { columns: number; rows: number; xRuns: DetectionAxisRun[]; yRuns: DetectionAxisRun[] },
+  imageData: ImageData,
+  pageBox: PageBox,
+  render: ReturnType<typeof createRenderMetadata>,
+  warnings: DetectionWarning[],
+): ProjectionLayoutDetection {
+  const contentRect = analysisContentRect(grid.xRuns, grid.yRuns);
+  const offCenter = isOffCenter(contentRect, imageData);
+  const nextWarnings = [...warnings];
+  if (offCenter) {
+    nextWarnings.push({
+      code: 'off-center-grid',
+      message: 'Detected crop rectangles follow the foreground grid bounds instead of the full page, avoiding a blank outer margin.',
+    });
+  }
+  const layoutId = layoutFromProjection(grid.columns, grid.rows);
+  return detection({
+    layoutId,
+    confidence: 'high',
+    score: offCenter ? 0.88 : 0.94,
+    columns: grid.columns,
+    rows: grid.rows,
+    warnings: nextWarnings,
+    render,
+    xRuns: grid.xRuns,
+    yRuns: grid.yRuns,
+    cropRects: createCropRects(grid.xRuns, grid.yRuns, imageData, pageBox),
+    outcome: grid.columns === 1 && grid.rows === 1 ? 'one-up' : 'detected-grid',
+    reason: `Projection profile detected ${grid.columns} column(s) by ${grid.rows} row(s) slide frame grid.`,
+    analysisContentRect: contentRect,
+    visualContentRect: analysisRectToVisualRect(contentRect, imageData, pageBox),
+  });
+}
+
+function expandSingleCrop(crop: DetectedCropRect, imageData: ImageData): DetectedCropRect {
+  const frame = expandAnalysisRectToFrame(imageData, crop.analysisRect);
+  if (!frame || crop.analysisRect.width <= 0 || crop.analysisRect.height <= 0) return crop;
+  const scaleX = crop.width / crop.analysisRect.width;
+  const scaleY = crop.height / crop.analysisRect.height;
+  return {
+    ...crop,
+    x: crop.x + (frame.x - crop.analysisRect.x) * scaleX,
+    y: crop.y + (frame.y - crop.analysisRect.y) * scaleY,
+    width: frame.width * scaleX,
+    height: frame.height * scaleY,
+    analysisRect: frame,
+  };
+}
+
+export function finalizeDetectedLayout(result: ProjectionLayoutDetection, imageData: ImageData): ProjectionLayoutDetection {
+  if (result.cropRects.length === 0) return result;
+  let cropRects = result.columns * result.rows === 1 ? result.cropRects.map((crop) => expandSingleCrop(crop, imageData)) : result.cropRects;
+  if (result.columns * result.rows > 1) {
+    const kept = cropRects.filter((crop) => !isBlankAnalysisRect(imageData, crop.analysisRect));
+    if (kept.length > 0 && kept.length < cropRects.length) cropRects = reindexCrops(kept);
+  }
+  const coverage = inkCoverage(imageData, cropRects.map((crop) => crop.analysisRect));
+  if (coverage >= INK_COVERAGE_READY) return { ...result, cropRects };
+  return {
+    ...result,
+    cropRects,
+    confidence: 'review-needed',
+    outcome: 'review-needed',
+    score: Math.min(result.score, 0.5),
+    warnings: [
+      ...result.warnings,
+      {
+        code: 'low-coverage',
+        message: `Detected crops cover ${Math.round(coverage * 100)}% of page ink, below 85%. Review this page so slides are not dropped.`,
+      },
+    ],
+  };
+}
+
 function detection(input: Omit<ProjectionLayoutDetection, 'source'> & { source?: ProjectionLayoutDetection['source'] }): ProjectionLayoutDetection {
   const result: ProjectionLayoutDetection = {
     source: input.source ?? 'projection-profile',
@@ -262,7 +322,8 @@ function detectFramedGrid(imageData: ImageData): FrameGridDetection | undefined 
 }
 
 function findLongStraightLines(imageData: ImageData, axis: 'x' | 'y'): number[] {
-  const { width, height, data } = imageData;
+  const { width, height } = imageData;
+  const gray = grayBuffer(imageData);
   const length = axis === 'x' ? width : height;
   const cross = axis === 'x' ? height : width;
   const minLineLength = Math.max(48, Math.floor(cross * (axis === 'x' ? 0.08 : 0.16)));
@@ -274,12 +335,7 @@ function findLongStraightLines(imageData: ImageData, axis: 'x' | 'y'): number[] 
     for (let crossIndex = 0; crossIndex < cross; crossIndex += 1) {
       const x = axis === 'x' ? index : crossIndex;
       const y = axis === 'x' ? crossIndex : index;
-      const offset = (y * width + x) * 4;
-      const alpha = data[offset + 3] ?? 255;
-      const red = data[offset] ?? 255;
-      const green = data[offset + 1] ?? 255;
-      const blue = data[offset + 2] ?? 255;
-      if (alpha > 0 && red + green + blue < FRAME_RGB_SUM_THRESHOLD) {
+      if (isThinFramePixel(gray, width, height, x, y, axis)) {
         run += 1;
         longest = Math.max(longest, run);
       } else {

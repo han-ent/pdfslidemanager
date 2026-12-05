@@ -2,9 +2,10 @@ import './styles.css';
 import { applyDocumentLocale, getLocale, ko, setLocale, subscribeLocale, type LocaleId } from './i18n';
 import { createSplitPdf } from './pdf/convert';
 import { applyCropBoxOverride, applyCropTemplateToPageRange, applyLayoutToPageRange, applyOutputCropBoxesOverride, buildConversionPlan, createDetectedPagePlan, pageNumbersWithSameInitialLayout, updatePageLayout } from './pdf/grid';
-import { suggestLayoutFromImage, suggestLayoutFromPageBox, type LayoutSuggestion } from './pdf/layout-detect';
+import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, type LayoutSuggestion } from './pdf/layout-detect';
 import { readPdfFile, type LoadedPdf } from './pdf/load';
-import { renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
+import { omitBlankManualCells } from './pdf/card-grid';
+import { ANALYSIS_TARGET_WIDTH, renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
 import { initialState, reducer, type AppState } from './state/store';
 import type { AnalysisRenderMetadata, DetectionSource, LayoutPresetId, PagePlan } from './types';
 import { createAttributionFooter } from './ui/attribution';
@@ -14,7 +15,7 @@ import { createExportPanel, describeExportDisabledReason, installNoUploadNetwork
 import { createInspectorPanel, type InspectorDraft } from './ui/page-range-editor';
 import { DEFAULT_COMPARE_POSITION } from './ui/compare-slider';
 import { createPaneDivider, DEFAULT_INSPECTOR_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, rowPreviewBounds, type PaneBounds, type PaneDividerHandle } from './ui/pane-divider';
-import { createPreviewStage, createThumbnailRail, naturalPreviewCssHeight, renderCompareCanvases, renderExpectedOutputPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
+import { createPreviewStage, createThumbnailRail, naturalPreviewCssHeight, renderCompareCanvases, renderExpectedOutputPreviews, sharpenCropPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
 
 declare global {
   interface Window {
@@ -296,13 +297,13 @@ async function buildInitialPagePlans(pdf: LoadedPdf): Promise<PagePlan[]> {
     if (!pageBox) continue;
     dispatch({ type: 'loading', message: ko.analyzingPage(index + 1, pdf.pageBoxes.length) });
     try {
-      const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, 360);
+      const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, ANALYSIS_TARGET_WIDTH);
+      const suggestion = await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox);
       try {
         await pdf.pdfJsDocument.cleanup?.();
       } catch {
         // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
       }
-      const suggestion = suggestLayoutFromImage(analysis.imageData, pageBox);
       pages.push(createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata));
     } catch {
       const suggestion = suggestLayoutFromPageBox(pageBox);
@@ -348,6 +349,7 @@ async function renderSelectedCanvas(page: PagePlan, generation: number): Promise
       paneHandle?.sync();
       renderExpectedOutputPreviews(page, canvas, app);
       renderCompareCanvases(page, canvas, compareCropIndex, app);
+      await sharpenCropPreviews(loadedPdf.pdfJsDocument, page, app, compareCropIndex, () => generation === renderGeneration);
     }
   } catch (error) {
     if (generation === renderGeneration) {
@@ -425,15 +427,44 @@ function handleSelectCrop(selection: PreviewCropSelection): void {
 }
 
 function handleLayoutChange(layoutId: LayoutPresetId): void {
-  updatePages((pages) => pages.map((page, index) => (index === state.selectedPageIndex ? updatePageLayout(page, layoutId) : page)));
+  const pageIndex = state.selectedPageIndex;
+  updatePages((pages) => pages.map((page, index) => (index === pageIndex ? updatePageLayout(page, layoutId) : page)));
+  void dropBlankManualCells([pageIndex], layoutId);
 }
 
 function handleApplyRange(range: string, layoutId: LayoutPresetId): void {
   try {
-    updatePages((pages) => applyLayoutToPageRange(pages, range, layoutId));
+    const nextPages = applyLayoutToPageRange(state.pages, range, layoutId);
+    const changed = nextPages.flatMap((page, index) => (page !== state.pages[index] ? [index] : []));
+    updatePages(() => nextPages);
+    void dropBlankManualCells(changed, layoutId);
   } catch (error) {
     dispatch({ type: 'error', message: getErrorMessage(error) });
   }
+}
+
+async function dropBlankManualCells(pageIndexes: readonly number[], layoutId: LayoutPresetId): Promise<void> {
+  if (!loadedPdf || pageIndexes.length === 0) return;
+  const generation = renderGeneration;
+  const updates = new Map<number, PagePlan>();
+  for (const pageIndex of pageIndexes) {
+    if (generation !== renderGeneration) return;
+    const page = state.pages[pageIndex];
+    if (!page || page.layoutId !== layoutId || page.origin !== 'manual') continue;
+    if (page.grid.columns * page.grid.rows <= 1) continue;
+    try {
+      const analysis = await renderPdfPageForAnalysisWithMetadata(loadedPdf.pdfJsDocument, page.pageNumber, ANALYSIS_TARGET_WIDTH);
+      if (generation !== renderGeneration) return;
+      const current = state.pages[pageIndex];
+      if (!current || current.layoutId !== layoutId || current.origin !== 'manual') continue;
+      const next = omitBlankManualCells(current, analysis.imageData);
+      if (next.cropBoxes.length !== current.cropBoxes.length) updates.set(pageIndex, next);
+    } catch {
+      // Keep the manual grid when the page cannot be re-read.
+    }
+  }
+  if (generation !== renderGeneration || updates.size === 0) return;
+  updatePages((pages) => pages.map((page, index) => updates.get(index) ?? page));
 }
 
 function similarPageRange(): string {
