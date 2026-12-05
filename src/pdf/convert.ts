@@ -1,4 +1,4 @@
-import { degrees, PDFDocument, rgb, type PDFPage } from 'pdf-lib';
+import { degrees, PDFDocument, rgb, type PDFEmbeddedPage, type PDFPage } from 'pdf-lib';
 import { ko } from '../i18n';
 import type { ConversionPlan as AppConversionPlan, CropBox, ExportResult, PageBox, PdfBox, WorkloadWarning } from '../types';
 import { assertCropBoxesBounded } from './grid';
@@ -54,17 +54,13 @@ export async function convertPdfSlides(
   const outputDoc = await PDFDocument.create();
   const sourcePages = sourceDoc.getPages();
   const regions = normalizeRegions(plan);
+  const embedded = await embedRegionsBySourcePage(outputDoc, sourcePages, regions);
   let completed = 0;
 
-  for (const region of regions) {
-    const sourcePage = sourcePages[region.sourcePageIndex];
-    if (!sourcePage) throw new Error(ko.sourcePageMissing(region.sourcePageIndex + 1));
-    const pageBox = getEffectivePageBox(sourcePage);
-    const crop = normalizeCropBox(region.cropBox);
-    assertCropBoxesBounded([crop], pageBox);
-    await appendCropPage(outputDoc, sourcePage, crop, pageBox.rotation ?? 0);
+  for (const item of embedded) {
+    drawEmbeddedCrop(outputDoc, item.embeddedPage, item.crop, item.rotation);
     completed += 1;
-    onProgress?.({ completed, total: regions.length, label: region.label ?? String(completed) });
+    onProgress?.({ completed, total: regions.length, label: item.label ?? String(completed) });
   }
 
   const bytes = await outputDoc.save({ useObjectStreams: true });
@@ -163,11 +159,55 @@ export function rotatedDrawOrigin(placement: A4LandscapePlacement, rotation = 0)
   }
 }
 
-async function appendCropPage(outputDoc: PDFDocument, sourcePage: PDFPage, crop: PdfBox, rotation: number): Promise<void> {
-  const [embeddedPage] = await outputDoc.embedPages([sourcePage], [
-    { left: crop.x, bottom: crop.y, right: crop.x + crop.width, top: crop.y + crop.height },
-  ]);
-  if (!embeddedPage) throw new Error(ko.embedFailed);
+interface EmbeddedCrop {
+  embeddedPage: PDFEmbeddedPage;
+  crop: PdfBox;
+  rotation: number;
+  label?: string;
+}
+
+/**
+ * One embedPages call per source page shares copied image resources across that page's crops.
+ * Calling embedPages once per crop duplicates every source image into every output page.
+ */
+async function embedRegionsBySourcePage(
+  outputDoc: PDFDocument,
+  sourcePages: PDFPage[],
+  regions: Array<{ sourcePageIndex: number; cropBox: PdfBox | { left: number; bottom: number; width: number; height: number }; label?: string }>,
+): Promise<EmbeddedCrop[]> {
+  const groups = new Map<number, Array<{ order: number; crop: PdfBox; label?: string }>>();
+  regions.forEach((region, order) => {
+    const crop = normalizeCropBox(region.cropBox);
+    const group = groups.get(region.sourcePageIndex) ?? [];
+    group.push({ order, crop, ...(region.label ? { label: region.label } : {}) });
+    groups.set(region.sourcePageIndex, group);
+  });
+
+  const embedded: EmbeddedCrop[] = new Array(regions.length);
+  for (const [sourcePageIndex, items] of groups) {
+    const sourcePage = sourcePages[sourcePageIndex];
+    if (!sourcePage) throw new Error(ko.sourcePageMissing(sourcePageIndex + 1));
+    const pageBox = getEffectivePageBox(sourcePage);
+    assertCropBoxesBounded(items.map((item) => item.crop), pageBox);
+    const embeddedPages = await outputDoc.embedPages(
+      items.map(() => sourcePage),
+      items.map((item) => ({
+        left: item.crop.x,
+        bottom: item.crop.y,
+        right: item.crop.x + item.crop.width,
+        top: item.crop.y + item.crop.height,
+      })),
+    );
+    items.forEach((item, index) => {
+      const embeddedPage = embeddedPages[index];
+      if (!embeddedPage) throw new Error(ko.embedFailed);
+      embedded[item.order] = { embeddedPage, crop: item.crop, rotation: pageBox.rotation ?? 0, ...(item.label ? { label: item.label } : {}) };
+    });
+  }
+  return embedded;
+}
+
+function drawEmbeddedCrop(outputDoc: PDFDocument, embeddedPage: PDFEmbeddedPage, crop: PdfBox, rotation: number): void {
   const visualSize = visualCropSize(crop, rotation);
   const placement = fitCropWithinA4Landscape(visualSize);
   const outputPage = outputDoc.addPage([placement.pageWidth, placement.pageHeight]);

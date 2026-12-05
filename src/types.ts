@@ -11,6 +11,7 @@ export type DetectionWarningCode =
   | 'low-confidence'
   | 'mixed-content'
   | 'no-foreground'
+  | 'low-coverage'
   | 'off-center-grid'
   | 'unsupported-grid';
 

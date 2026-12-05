@@ -2,6 +2,8 @@ import { ko } from '../i18n';
 import type { CropBox, PageBox, PagePlan, PdfBox } from '../types';
 import { A4_LANDSCAPE_PAGE, fitCropWithinA4Landscape } from '../pdf/convert';
 import { pdfBoxToVisualRect, visualPageSize, visualRectToPdfBox } from '../pdf/grid';
+import type { PdfJsDocumentLike } from '../pdf/load';
+import { renderPdfPageToCanvas } from '../pdf/render';
 import { coverRect, createCompareSlider, DEFAULT_COMPARE_POSITION } from './compare-slider';
 import { element } from './dom';
 
@@ -11,12 +13,23 @@ type ResizeHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 type VisualSize = Pick<PdfBox, 'width' | 'height'>;
 
 const MIN_VISUAL_CROP_SIZE = 4;
-const COMPARE_BITMAP_WIDTH = 840;
-const COMPARE_BITMAP_HEIGHT = 594;
 const KEYBOARD_NUDGE = 1;
 const KEYBOARD_LARGE_NUDGE = 10;
-const OUTPUT_PREVIEW_CANVAS_WIDTH = 420;
-const OUTPUT_PREVIEW_CANVAS_HEIGHT = Math.round((OUTPUT_PREVIEW_CANVAS_WIDTH * A4_LANDSCAPE_PAGE.height) / A4_LANDSCAPE_PAGE.width);
+const OUTPUT_PREVIEW_CSS_WIDTH = 420;
+const OUTPUT_PREVIEW_CSS_HEIGHT = Math.round((OUTPUT_PREVIEW_CSS_WIDTH * A4_LANDSCAPE_PAGE.height) / A4_LANDSCAPE_PAGE.width);
+const COMPARE_CSS_WIDTH = 280;
+
+/** Preview bitmaps are at least 2 device pixels per CSS pixel, and follow a higher DPR. */
+export function previewPixelRatio(devicePixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1): number {
+  return Math.max(2, devicePixelRatio > 0 ? devicePixelRatio : 1);
+}
+
+export function bitmapSizeForCss(cssWidth: number, cssHeight: number, ratio = previewPixelRatio()): { width: number; height: number } {
+  return {
+    width: Math.max(1, Math.round(cssWidth * ratio)),
+    height: Math.max(1, Math.round(cssHeight * ratio)),
+  };
+}
 const RESIZE_HANDLES: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 export interface ThumbnailRailOptions {
@@ -300,6 +313,54 @@ export function syncPreviewSurfaceToCanvas(canvas: HTMLCanvasElement): void {
   overlay.style.height = height;
 }
 
+function outputPreviewPixelSize(canvas: HTMLCanvasElement): { width: number; height: number } {
+  const cssWidth = canvas.clientWidth > 0 ? canvas.clientWidth : OUTPUT_PREVIEW_CSS_WIDTH;
+  return bitmapSizeForCss(cssWidth, (cssWidth * A4_LANDSCAPE_PAGE.height) / A4_LANDSCAPE_PAGE.width);
+}
+
+function comparePreviewPixelSize(canvas: HTMLCanvasElement): { width: number; height: number } {
+  const cssWidth = canvas.clientWidth > 0 ? canvas.clientWidth : COMPARE_CSS_WIDTH;
+  const cssHeight = canvas.clientHeight > 0 ? canvas.clientHeight : (cssWidth * A4_LANDSCAPE_PAGE.height) / A4_LANDSCAPE_PAGE.width;
+  return bitmapSizeForCss(cssWidth, cssHeight);
+}
+
+/**
+ * Re-render the source page so each crop is sampled at the preview's device resolution
+ * instead of upscaling the smaller page canvas.
+ */
+export async function sharpenCropPreviews(
+  pdf: PdfJsDocumentLike,
+  page: PagePlan,
+  root: ParentNode,
+  compareCropIndex: number,
+  shouldContinue: () => boolean = () => true,
+): Promise<void> {
+  if (!shouldContinue() || page.cropBoxes.length === 0) return;
+  const visualSize = visualPageSize(page.pageBox, page.pageBox.rotation ?? 0);
+  let scale = 1;
+  const outputCanvases = root.querySelectorAll<HTMLCanvasElement>('[data-testid="expected-output-canvas"]');
+  outputCanvases.forEach((canvas) => {
+    const pixels = outputPreviewPixelSize(canvas);
+    const crop = page.cropBoxes[Number(canvas.dataset.cropIndex)];
+    if (!crop) return;
+    const visual = pdfBoxToVisualRect(crop, page.pageBox);
+    scale = Math.max(scale, pixels.width / Math.max(1, visual.width));
+  });
+  const compare = root.querySelector<HTMLCanvasElement>('[data-testid="compare-before"]');
+  const compareCrop = page.cropBoxes[compareCropIndex];
+  if (compare && compareCrop) {
+    const pixels = comparePreviewPixelSize(compare);
+    const visual = pdfBoxToVisualRect(compareCrop, page.pageBox);
+    scale = Math.max(scale, pixels.width / Math.max(1, visual.width));
+  }
+  const pixelWidth = Math.min(2400, Math.max(2, Math.ceil(visualSize.width * scale)));
+  const offscreen = document.createElement('canvas');
+  await renderPdfPageToCanvas(pdf, page.pageNumber, offscreen, pixelWidth, 1);
+  if (!shouldContinue()) return;
+  renderExpectedOutputPreviews(page, offscreen, root);
+  renderCompareCanvases(page, offscreen, compareCropIndex, root);
+}
+
 function roundCssPx(value: number): number {
   return Math.floor(value * 100) / 100;
 }
@@ -316,8 +377,9 @@ export function renderExpectedOutputPreviewCanvas(
   crop: CropBox,
   pageBox: PageBox,
 ): void {
-  targetCanvas.width = OUTPUT_PREVIEW_CANVAS_WIDTH;
-  targetCanvas.height = OUTPUT_PREVIEW_CANVAS_HEIGHT;
+  const pixels = outputPreviewPixelSize(targetCanvas);
+  targetCanvas.width = pixels.width;
+  targetCanvas.height = pixels.height;
   const context = targetCanvas.getContext('2d');
   if (!context) return;
 
@@ -369,8 +431,9 @@ function paintCompareCanvas(
   pageBox: PageBox,
   mode: 'source' | 'output',
 ): void {
-  targetCanvas.width = COMPARE_BITMAP_WIDTH;
-  targetCanvas.height = COMPARE_BITMAP_HEIGHT;
+  const pixels = comparePreviewPixelSize(targetCanvas);
+  targetCanvas.width = pixels.width;
+  targetCanvas.height = pixels.height;
   const context = targetCanvas.getContext('2d');
   if (!context) return;
   context.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
@@ -425,10 +488,7 @@ export function expectedOutputPreviewGeometry(
   sourceCanvasSize: Pick<PdfBox, 'width' | 'height'>,
   crop: PdfBox,
   pageBox: PageBox,
-  targetSize: Pick<PdfBox, 'width' | 'height'> = {
-    width: OUTPUT_PREVIEW_CANVAS_WIDTH,
-    height: OUTPUT_PREVIEW_CANVAS_HEIGHT,
-  },
+  targetSize: Pick<PdfBox, 'width' | 'height'> = bitmapSizeForCss(OUTPUT_PREVIEW_CSS_WIDTH, OUTPUT_PREVIEW_CSS_HEIGHT),
 ): ExpectedOutputPreviewGeometry {
   const visualSize = visualPageSize(pageBox, pageBox.rotation ?? 0);
   const visualRect = pdfBoxToVisualRect(crop, pageBox);
@@ -491,8 +551,8 @@ function createExpectedOutputPreview(page: PagePlan, options: PreviewStageOption
     const canvas = element('canvas', {
       className: 'expected-output-canvas',
       attrs: {
-        width: String(OUTPUT_PREVIEW_CANVAS_WIDTH),
-        height: String(OUTPUT_PREVIEW_CANVAS_HEIGHT),
+        width: String(bitmapSizeForCss(OUTPUT_PREVIEW_CSS_WIDTH, OUTPUT_PREVIEW_CSS_HEIGHT).width),
+        height: String(bitmapSizeForCss(OUTPUT_PREVIEW_CSS_WIDTH, OUTPUT_PREVIEW_CSS_HEIGHT).height),
         'data-testid': 'expected-output-canvas',
         'aria-label': ko.expectedCanvas(cropIndex + 1, crop.label),
       },
