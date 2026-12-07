@@ -6,10 +6,15 @@ export interface TextMark extends PdfBox {
   text?: string;
 }
 
+export interface ImageMark extends PdfBox {
+  /** pdf.js paint source. A page-sized form is a phantom box, not a photograph. */
+  source?: 'image' | 'form' | 'shape';
+}
+
 export interface PageMarks {
   /** Text item boxes in PDF user space. Slide text inside a cell means the cell is not blank. */
   texts: TextMark[];
-  images: PdfBox[];
+  images: ImageMark[];
   drawings: PdfBox[];
   /** False when text positions could not be read. A cell is then not called blank. */
   textKnown: boolean;
@@ -454,6 +459,8 @@ export interface GridContentMeasurement {
   cells: CellContentMeasurement[];
   separateSlideCells: number[];
   loneCell: number | null;
+  /** The crop for a one-cell page. Null when the page stays whole or uses the grid. */
+  crop: PdfBox | null;
   pagePicture: boolean;
   textWidthRatio: number;
   textHeightRatio: number;
@@ -468,40 +475,42 @@ export interface GridContentMeasurement {
  * number, or hairline is marginal and does not fill a cell.
  */
 export function measureGridPage(marks: PageMarks, cells: readonly PdfBox[], page: PageBox): GridContentMeasurement {
-  const pageImage = marks.images.some((image) => isPagePicture(image, page));
-  const pagePicture = pageImage;
+  const images = visibleImages(marks, page);
   const body = marks.texts.filter((text) => !isHandoutMark(text, page));
   const span = boxSpan(body, page);
   const measured = cells.map((cell, index) => {
     const inCell = body.filter((text) => centerInside(text, cell));
     const marginalTexts = marks.texts.filter((text) => centerInside(text, cell) && isHandoutMark(text, page)).length;
     const slideCards = countSlideCards(cell, marks, page, inCell.length > 0);
-    return {
-      index,
-      substantialTexts: inCell.length,
-      marginalTexts,
-      slideCards,
-    };
+    return { index, substantialTexts: inCell.length, marginalTexts, slideCards };
   });
   const separateSlideCells = measured.filter((cell) => cell.slideCards > 0).map((cell) => cell.index);
   const textCells = measured.filter((cell) => cell.substantialTexts > 0).map((cell) => cell.index);
+  const largest = images.reduce((max, image) => Math.max(max, areaRatio(image, page)), 0);
+  const overflow = images.some((image) => overflowsPage(image, page));
+  const collage = isStripCollage(images, page);
+  const pagePicture = overflow || collage || (largest >= 0.45 && separateSlideCells.length < 3);
   const occupied = [...new Set([...separateSlideCells, ...textCells])];
   const loneCandidate = occupied.length === 1 ? occupied[0]! : null;
   const loneCellBox = loneCandidate === null ? undefined : cells[loneCandidate];
   const outsideLone = loneCellBox ? body.filter((text) => !centerInside(text, loneCellBox)) : body;
   const loneBoxes = loneCellBox ? contentBoxesInCell(loneCellBox, marks, page) : [];
   const confined = !!loneCellBox && outsideLone.length === 0 && contentConfinedToCell(loneBoxes, loneCellBox);
-  // A page-sized photo is the slide itself. The paper's background rectangle is not.
   const slideSized = loneBoxes.some((box) => box.height >= 13 || box.width >= 60) || (loneCandidate !== null && (measured[loneCandidate]?.slideCards ?? 0) > 0);
-  const loneCell = confined && slideSized && !pageImage ? loneCandidate : null;
-  const confidentSingleSlide = pageImage
-    || span.widthRatio >= 0.38
-    || span.heightRatio >= 0.45
-    || textCells.length >= 2;
+  const loneCell = confined && slideSized && !pagePicture ? loneCandidate : null;
+  const blob = pagePicture || hasPageFill(marks, page) ? null : oneSlideBlob(body, page);
+  const confidentSingleSlide = pagePicture || hasPageFill(marks, page) || span.widthRatio >= 0.38 || span.heightRatio >= 0.5 || textCells.length >= 2;
   let decision: GridContentMeasurement['decision'];
-  if (separateSlideCells.length >= 3 || (separateSlideCells.length >= 2 && !pagePicture)) decision = 'restore-grid';
-  else if (loneCell !== null) decision = 'lone-cell';
-  else if (confidentSingleSlide) decision = 'single-slide';
+  let crop: PdfBox | null = null;
+  if (pagePicture) decision = 'single-slide';
+  else if (separateSlideCells.length >= 3 || (separateSlideCells.length >= 2 && largest < 0.45)) decision = 'restore-grid';
+  else if (loneCell !== null && cells[loneCell]) {
+    decision = 'lone-cell';
+    crop = graphicCrop(cells[loneCell]!, marks, page) ?? cells[loneCell]!;
+  } else if (blob) {
+    decision = 'lone-cell';
+    crop = blob;
+  } else if (confidentSingleSlide) decision = 'single-slide';
   else decision = 'review';
   const dump = [
     `decision=${decision} picture=${pagePicture} textSpan=${span.widthRatio.toFixed(2)}x${span.heightRatio.toFixed(2)} cards=${separateSlideCells.join(',') || '-'} lone=${loneCell ?? '-'}`,
@@ -511,6 +520,7 @@ export function measureGridPage(marks: PageMarks, cells: readonly PdfBox[], page
     cells: measured,
     separateSlideCells,
     loneCell,
+    crop,
     pagePicture,
     textWidthRatio: span.widthRatio,
     textHeightRatio: span.heightRatio,
@@ -529,24 +539,72 @@ function isHandoutMark(text: TextMark, page: PageBox): boolean {
   return cy < page.y + edge || cy > page.y + page.height - edge;
 }
 
+function isPageSizedForm(box: ImageMark, page: PageBox): boolean {
+  return box.source === 'form' && areaRatio(box, page) >= 0.85;
+}
+
+function visibleImages(marks: PageMarks, page: PageBox): ImageMark[] {
+  return marks.images.filter((image) => !isPageSizedForm(image, page));
+}
+
+function areaRatio(box: PdfBox, page: PageBox): number {
+  return (box.width * box.height) / Math.max(1, page.width * page.height);
+}
+
+function overflowsPage(box: PdfBox, page: PageBox): boolean {
+  const margin = 8;
+  return box.x < page.x - margin
+    || box.y < page.y - margin
+    || box.x + box.width > page.x + page.width + margin
+    || box.y + box.height > page.y + page.height + margin;
+}
+
+function isStripCollage(images: readonly PdfBox[], page: PageBox): boolean {
+  if (images.length >= 40) return true;
+  if (images.length < 16) return false;
+  return Math.max(...images.map((image) => areaRatio(image, page))) < 0.12;
+}
+
+function hasPageFill(marks: PageMarks, page: PageBox): boolean {
+  return marks.drawings.some((drawing) => areaRatio(drawing, page) >= 0.85);
+}
+
 function isPagePicture(image: PdfBox, page: PageBox): boolean {
-  return (image.width * image.height) / Math.max(1, page.width * page.height) >= 0.5
+  return areaRatio(image, page) >= 0.45
     || (image.width >= page.width * 0.8 && image.height >= page.height * 0.8);
 }
 
 function isCellSlideGraphic(box: PdfBox, cell: PdfBox, page: PageBox): boolean {
-  if (isPageBackground(box, page) || isMarginalDrawing(box, page) || isPagePicture(box, page)) return false;
+  if (isPageBackground(box, page) || isMarginalDrawing(box, page) || isPagePicture(box, page) || isPageSizedForm(box, page)) return false;
   if (!centerInside(box, cell)) return false;
-  const area = box.width * box.height;
-  const cellArea = Math.max(1, cell.width * cell.height);
-  const ratio = area / cellArea;
-  if (ratio < 0.32 || ratio > 1.9) return false;
-  return overlapArea(box, cell) / Math.max(1, area) > 0.4;
+  const ratio = (box.width * box.height) / Math.max(1, cell.width * cell.height);
+  if (ratio < 0.7 || ratio > 1.9) return false;
+  return overlapArea(box, cell) / Math.max(1, box.width * box.height) > 0.4;
 }
 
 function countSlideCards(cell: PdfBox, marks: PageMarks, page: PageBox, hasText: boolean): number {
-  const boxes = marks.images.concat(marks.drawings).filter((box) => isCellSlideGraphic(box, cell, page));
-  return boxes.filter((box) => !(isOwnFrame(box, cell) && !hasText)).length;
+  const images = visibleImages(marks, page).filter((box) => isCellSlideGraphic(box, cell, page));
+  const drawings = marks.drawings.filter((box) => isCellSlideGraphic(box, cell, page) && !(isOwnFrame(box, cell) && !hasText));
+  return images.length + drawings.length;
+}
+
+function graphicCrop(cell: PdfBox, marks: PageMarks, page: PageBox): PdfBox | null {
+  const drawings = marks.drawings.filter((box) => isCellSlideGraphic(box, cell, page));
+  const images = visibleImages(marks, page).filter((box) => isCellSlideGraphic(box, cell, page));
+  const pool = drawings.length > 0 ? drawings : images;
+  return pool.length > 0 ? unionBox(pool) : null;
+}
+
+function oneSlideBlob(texts: readonly PdfBox[], page: PageBox): PdfBox | null {
+  if (texts.length < 6) return null;
+  const box = unionBox(texts);
+  const widthRatio = box.width / Math.max(1, page.width);
+  const heightRatio = box.height / Math.max(1, page.height);
+  const area = widthRatio * heightRatio;
+  const aspect = box.width / Math.max(1, box.height);
+  if (area < 0.1 || area > 0.3 || widthRatio > 0.62 || heightRatio > 0.62) return null;
+  if (aspect < 0.85 || aspect > 2.6) return null;
+  return box;
 }
 
 function contentBoxesInCell(cell: PdfBox, marks: PageMarks, page: PageBox): PdfBox[] {
@@ -584,6 +642,7 @@ function wholePageBox(page: PageBox): PdfBox {
  * less certain is a whole page with the review flag on.
  */
 function settleCollapsedPage(page: DocumentPage, cells: readonly PdfBox[]): ContentDecision | undefined {
+  if (page.review) return undefined;
   if (cells.length !== 4 || page.crops.length !== 1 || !page.crops[0] || !coversMostOfPage(page.crops[0], page.pageBox)) return undefined;
   const measured = measureGridPage(page.marks, cells, page.pageBox);
   if (measured.decision === 'restore-grid') {
@@ -602,9 +661,9 @@ function settleCollapsedPage(page: DocumentPage, cells: readonly PdfBox[]): Cont
       reason: 'Per-page detection collapsed, so this page uses the document grid.',
     };
   }
-  if (measured.decision === 'lone-cell' && measured.loneCell !== null && cells[measured.loneCell] && passesSlideBox(cells[measured.loneCell]!, page.pageBox)) {
+  if (measured.decision === 'lone-cell' && measured.crop) {
     return {
-      crops: [cells[measured.loneCell]!],
+      crops: [measured.crop],
       layoutId: 'one-up',
       review: false,
       reason: 'One slide card on this page, cropped to that card.',
