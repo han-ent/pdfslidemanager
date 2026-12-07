@@ -53,10 +53,10 @@ describe('vector slide cards', () => {
 
     const three = paintCards({ columns: 2, rows: 2, empty: [3] });
     const crumb: VectorRect = {
-      x: slots[3]!.x + 40,
-      y: slots[3]!.y + 40,
-      width: 80,
-      height: 50,
+      x: slots[3]!.x + 30,
+      y: slots[3]!.y + 30,
+      width: 180,
+      height: 120,
       filled: true,
       stroked: false,
       source: 'image',
@@ -77,6 +77,54 @@ describe('vector slide cards', () => {
     expect(cover?.review).toBeUndefined();
     expect(cover?.crops).toHaveLength(1);
     expect(cover?.crops[0]?.width).toBe(PAGE.width);
+  });
+
+  it('drops an empty frame instead of emitting a blank slide', () => {
+    const slots = cardSlots(2, 2);
+    const filled = paintCards({ columns: 2, rows: 2, empty: [3] });
+    const emptyFrame: VectorRect = { ...slots[3]!, filled: true, stroked: true };
+    const grid = detectVectorGrid([...filled, emptyFrame], PAGE, false);
+    expect(grid?.crops).toHaveLength(3);
+    expect(grid?.crops.some((crop) => crop.row === 1 && crop.column === 1)).toBe(false);
+    expect(grid?.review).toBe(true);
+  });
+
+  it('crops a single slide cell instead of the whole page', () => {
+    const slot = cardSlots(2, 2)[0]!;
+    const grid = detectVectorGrid([{ ...slot, filled: true, stroked: true }, {
+      x: slot.x + 18,
+      y: slot.y + 18,
+      width: slot.width - 36,
+      height: slot.height - 36,
+      filled: true,
+      stroked: false,
+    }], PAGE, false);
+    expect(grid?.kind).toBe('untouched');
+    expect(grid?.crops).toHaveLength(1);
+    expect(grid?.crops[0]?.width).toBeLessThan(PAGE.width * 0.6);
+    expect(grid?.review).toBeUndefined();
+  });
+
+  it('does not accept overlapping crops or a crop that covers two slides', () => {
+    const slots = cardSlots(2, 2);
+    const overlap = detectVectorGrid([
+      { ...slots[0]!, width: slots[0]!.width + 80, filled: true, stroked: true },
+      { ...slots[1]!, x: slots[1]!.x - 40, filled: true, stroked: true },
+      { x: slots[0]!.x + 20, y: slots[0]!.y + 20, width: slots[0]!.width - 40, height: slots[0]!.height - 40, filled: true, stroked: false },
+      { x: slots[1]!.x + 20, y: slots[1]!.y + 20, width: slots[1]!.width - 40, height: slots[1]!.height - 40, filled: true, stroked: false },
+    ], PAGE, false);
+    expect(overlap?.crops).toHaveLength(1);
+
+    const wide = detectVectorGrid([
+      { x: 28, y: 280, width: 670, height: 210, filled: true, stroked: true },
+      { x: 28, y: 40, width: 670, height: 210, filled: true, stroked: true },
+      { x: 46, y: 298, width: 300, height: 160, filled: true, stroked: false },
+      { x: 380, y: 298, width: 300, height: 160, filled: true, stroked: false },
+      { x: 46, y: 58, width: 300, height: 160, filled: true, stroked: false },
+      { x: 380, y: 58, width: 300, height: 160, filled: true, stroked: false },
+    ], PAGE, false);
+    expect(wide?.crops.length === 4 || wide?.review === true || wide?.crops.length === 1).toBe(true);
+    expect(wide?.crops.length === 2 && !wide?.review).toBe(false);
   });
 
   it('keeps padding inside the gutter midpoint', () => {

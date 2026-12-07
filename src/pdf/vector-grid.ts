@@ -58,7 +58,18 @@ export function detectVectorGrid(rects: readonly VectorRect[], pageBox: PageBox,
   const slideRects = rects.filter((rect) => isSlideSized(rect, pageBox));
   const cards = clusterSlideCards(slideRects);
   const grid = arrangeCards(cards, pageBox, rects);
-  if (grid) return flagShortGrid(grid);
+  if (grid) return guardGrid(grid, pageBox);
+  // One slide-sized card in an otherwise empty sheet is that slide, not the whole page.
+  if (cards.length === 1 && isLoneSlideCell(cards[0]!, pageBox)) {
+    const card = cards[0]!;
+    return {
+      kind: 'untouched',
+      columns: 1,
+      rows: 1,
+      crops: [{ x: card.x, y: card.y, width: card.width, height: card.height, row: 0, column: 0 }],
+      reason: 'One slide card on this page, cropped to that card.',
+    };
+  }
   // Three or more similar cards that are not a 2-column handout (a 2×3 or 3×2)
   // stay with the raster detector. Fewer than that, on a text or vector page, is a
   // cover: one region, or no repeated card grid, so it stays 1×1.
@@ -78,6 +89,11 @@ export function detectVectorGrid(rects: readonly VectorRect[], pageBox: PageBox,
 
 function isPageBackground(rect: PdfBox, pageBox: PageBox): boolean {
   return rect.width >= pageBox.width * 0.9 && rect.height >= pageBox.height * 0.9;
+}
+
+function isLoneSlideCell(rect: PdfBox, pageBox: PageBox): boolean {
+  const fraction = (rect.width * rect.height) / Math.max(1, pageBox.width * pageBox.height);
+  return fraction >= 0.08 && fraction <= 0.42 && !isPageBackground(rect, pageBox);
 }
 
 export async function detectVectorGridOnPage(page: PdfJsPageLike, pageBox: PageBox): Promise<VectorGridDetection | undefined> {
@@ -307,10 +323,9 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
     }
   }
   if (occupied.length < 2) return undefined;
-  const withContent = occupied.filter((card) => cardHasInnerContent(card, allRects));
-  const kept = withContent.length > 0 && withContent.length < occupied.length ? withContent : occupied;
+  const kept = dropBlankCells(occupied, allRects);
   const completed = inferMissingCell(kept, rows.length, allRects);
-  const padded = padWithinGaps(completed, pageBox);
+  const padded = separateOverlaps(padWithinGaps(completed, pageBox));
   const empty = rows.length * columns.length - padded.length;
   return {
     kind: 'grid',
@@ -323,21 +338,35 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
   };
 }
 
-function cardHasInnerContent(card: VectorRect, rects: readonly VectorRect[]): boolean {
-  if (card.source === 'image' || card.source === 'form') return true;
+/** Share of the card that is a real slide image or an inner fill, not the frame itself. */
+function contentFraction(card: PdfBox & { source?: VectorRect['source'] }, rects: readonly VectorRect[]): number {
   const cardArea = Math.max(1, card.width * card.height);
-  return rects.some((rect) => {
-    if (rect.source === 'image' || rect.source === 'form') {
-      return overlapArea(rect, card) >= Math.min(rect.width * rect.height, cardArea) * 0.45;
-    }
+  if (card.source === 'image' || card.source === 'form') return 1;
+  let covered = 0;
+  for (const rect of rects) {
     const area = rect.width * rect.height;
-    if (area > cardArea * 0.92 || area < Math.max(40, cardArea * 0.04)) return false;
-    const inset = 2;
-    return rect.x >= card.x + inset
-      && rect.y >= card.y + inset
-      && rect.x + rect.width <= card.x + card.width - inset
-      && rect.y + rect.height <= card.y + card.height - inset;
-  });
+    const overlap = overlapArea(rect, card);
+    if (overlap <= 0) continue;
+    if (rect.source === 'image' || rect.source === 'form') {
+      covered += overlap;
+      continue;
+    }
+    if (area > cardArea * 0.9 || area < cardArea * 0.08) continue;
+    if (overlap / area < 0.8) continue;
+    covered += overlap;
+  }
+  return Math.min(1, covered / cardArea);
+}
+
+function dropBlankCells(
+  cards: Array<VectorRect & VectorCrop & { visual: PdfBox }>,
+  rects: readonly VectorRect[],
+): Array<VectorRect & VectorCrop & { visual: PdfBox }> {
+  if (cards.length < 2) return cards;
+  const scored = cards.map((card) => ({ card, score: contentFraction(card, rects) }));
+  const strong = scored.filter((item) => item.score >= 0.2);
+  if (strong.length === 0 || strong.length === cards.length) return cards;
+  return strong.map((item) => item.card);
 }
 
 /** When three cells of a 2×2 are present, fill the fourth if that slot has any real content. */
@@ -363,22 +392,8 @@ function inferMissingCell(
   const sameColumn = cards.find((card) => card.column === missingColumn);
   if (!sameRow || !sameColumn) return cards;
   const predicted: PdfBox = { x: sameColumn.x, y: sameRow.y, width: sameColumn.width, height: sameRow.height };
-  if (!slotHasContent(predicted, rects)) return cards;
+  if (contentFraction(predicted, rects) < 0.2) return cards;
   return [...cards, { ...predicted, row: missingRow, column: missingColumn, visual: predicted, filled: true, stroked: false }];
-}
-
-function slotHasContent(slot: PdfBox, rects: readonly VectorRect[]): boolean {
-  const slotArea = Math.max(1, slot.width * slot.height);
-  return rects.some((rect) => {
-    const area = rect.width * rect.height;
-    if (rect.source === 'image' || rect.source === 'form') {
-      return overlapArea(rect, slot) >= Math.min(area, slotArea) * 0.3;
-    }
-    if (area > slotArea * 0.75 || area < Math.max(40, slotArea * 0.02)) return false;
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
-    return centerX >= slot.x && centerX <= slot.x + slot.width && centerY >= slot.y && centerY <= slot.y + slot.height;
-  });
 }
 
 function flagShortGrid(grid: VectorGridDetection): VectorGridDetection {
@@ -392,45 +407,88 @@ function flagShortGrid(grid: VectorGridDetection): VectorGridDetection {
 }
 
 function padWithinGaps(cards: Array<VectorCrop & { visual?: PdfBox }>, pageBox: PageBox): VectorCrop[] {
+  // Stay on the card edge. Expanding into the gutter pulls in a sliver of the neighbour.
   return cards.map((card) => {
-    let left = card.x;
-    let bottom = card.y;
-    let right = card.x + card.width;
-    let top = card.y + card.height;
-    const neighbor = (rowDelta: number, columnDelta: number) => cards.find((other) => other.row === card.row + rowDelta && other.column === card.column + columnDelta);
-    const rightNeighbor = neighbor(0, 1);
-    if (rightNeighbor) {
-      const gap = rightNeighbor.x - right;
-      right = clampEdge(right, right + Math.max(0, gap) * 0.4, right + gap / 2);
-    }
-    const leftNeighbor = neighbor(0, -1);
-    if (leftNeighbor) {
-      const gap = left - (leftNeighbor.x + leftNeighbor.width);
-      left = clampEdge(left, left - Math.max(0, gap) * 0.4, left - gap / 2);
-    }
-    // PDF y grows upward, so the visual row above has a larger y.
-    const above = neighbor(-1, 0);
-    if (above) {
-      const gap = above.y - top;
-      top = clampEdge(top, top + Math.max(0, gap) * 0.4, top + gap / 2);
-    }
-    const below = neighbor(1, 0);
-    if (below) {
-      const gap = bottom - (below.y + below.height);
-      bottom = clampEdge(bottom, bottom - Math.max(0, gap) * 0.4, bottom - gap / 2);
-    }
-    left = Math.max(pageBox.x, left);
-    bottom = Math.max(pageBox.y, bottom);
-    right = Math.min(pageBox.x + pageBox.width, right);
-    top = Math.min(pageBox.y + pageBox.height, top);
+    const left = Math.max(pageBox.x, card.x);
+    const bottom = Math.max(pageBox.y, card.y);
+    const right = Math.min(pageBox.x + pageBox.width, card.x + card.width);
+    const top = Math.min(pageBox.y + pageBox.height, card.y + card.height);
     return { x: left, y: bottom, width: Math.max(1, right - left), height: Math.max(1, top - bottom), row: card.row, column: card.column };
   });
 }
 
-function clampEdge(current: number, padded: number, midpoint: number): number {
-  if (padded === current) return current;
-  if (padded > current) return Math.min(padded, midpoint);
-  return Math.max(padded, midpoint);
+function separateOverlaps(cards: VectorCrop[]): VectorCrop[] {
+  const next = cards.map((card) => ({ ...card }));
+  for (let i = 0; i < next.length; i += 1) {
+    for (let j = i + 1; j < next.length; j += 1) {
+      const a = next[i]!;
+      const b = next[j]!;
+      const overlapW = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapH = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      if (overlapW <= 0.4 || overlapH <= 0.4) continue;
+      const smaller = Math.min(a.width * a.height, b.width * b.height);
+      if ((overlapW * overlapH) / Math.max(1, smaller) > 0.08) continue;
+      if (overlapW < overlapH) {
+        const mid = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2;
+        if (a.x <= b.x) {
+          a.width = Math.max(1, mid - a.x);
+          b.width = Math.max(1, b.x + b.width - mid);
+          b.x = mid;
+        } else {
+          b.width = Math.max(1, mid - b.x);
+          a.width = Math.max(1, a.x + a.width - mid);
+          a.x = mid;
+        }
+      } else {
+        const mid = (Math.max(a.y, b.y) + Math.min(a.y + a.height, b.y + b.height)) / 2;
+        if (a.y <= b.y) {
+          a.height = Math.max(1, mid - a.y);
+          b.height = Math.max(1, b.y + b.height - mid);
+          b.y = mid;
+        } else {
+          b.height = Math.max(1, mid - b.y);
+          a.height = Math.max(1, a.y + a.height - mid);
+          a.y = mid;
+        }
+      }
+    }
+  }
+  return next;
+}
+
+function cropsOverlapHeavily(crops: readonly PdfBox[]): boolean {
+  for (let i = 0; i < crops.length; i += 1) {
+    for (let j = i + 1; j < crops.length; j += 1) {
+      const overlap = overlapArea(crops[i]!, crops[j]!);
+      const smaller = Math.min(crops[i]!.width * crops[i]!.height, crops[j]!.width * crops[j]!.height);
+      if (smaller > 0 && overlap / smaller > 0.08) return true;
+    }
+  }
+  return false;
+}
+
+function aspectsLookWrong(crops: readonly PdfBox[], pageBox: PageBox): boolean {
+  if (crops.length < 2) return false;
+  const aspects = crops.map((crop) => crop.width / Math.max(1, crop.height));
+  const widest = Math.max(...aspects);
+  const narrowest = Math.min(...aspects);
+  if (widest / Math.max(0.05, narrowest) > 1.75) return true;
+  return crops.length === 2 && crops.every((crop) => crop.width > pageBox.width * 0.62 && crop.height < pageBox.height * 0.62 && crop.width / Math.max(1, crop.height) > 2.35);
+}
+
+function guardGrid(grid: VectorGridDetection, pageBox: PageBox): VectorGridDetection {
+  if (cropsOverlapHeavily(grid.crops)) {
+    return {
+      kind: 'untouched',
+      columns: 1,
+      rows: 1,
+      review: true,
+      crops: [{ x: pageBox.x, y: pageBox.y, width: pageBox.width, height: pageBox.height, row: 0, column: 0 }],
+      reason: 'Crops overlap, so this page stays one slide and needs review.',
+    };
+  }
+  const guarded = aspectsLookWrong(grid.crops, pageBox) ? { ...grid, review: true, reason: `${grid.reason} Crop shapes do not match one slide each, so review this page.` } : grid;
+  return flagShortGrid(guarded);
 }
 
 function clusterCenters<T>(items: readonly T[], centerOf: (item: T) => number, tolerance: number): T[][] {

@@ -111,6 +111,24 @@ describe('synthetic projection layout detection', () => {
     expect(suggestion.reason).toMatch(/review/i);
   });
 
+  it('does not silently accept two wide crops that each hide a pair of slides', () => {
+    const suggestion = suggestLayoutFromImage(
+      syntheticPageImage({
+        width: 400,
+        height: 280,
+        blocks: [
+          { x: 12, y: 16, width: 160, height: 100 },
+          { x: 220, y: 16, width: 160, height: 100 },
+          { x: 12, y: 150, width: 160, height: 100 },
+          { x: 220, y: 150, width: 160, height: 100 },
+        ],
+      }),
+      { x: 0, y: 0, width: 728, height: 520 },
+    );
+    const silentPair = suggestion.reviewState === 'ready' && suggestion.visualCropRects.length === 2;
+    expect(silentPair).toBe(false);
+  });
+
   it('marks geometry-only fallback suggestions review-needed because they have no detected crop rectangles', () => {
     const suggestion = suggestLayoutFromPageBox({ x: 0, y: 0, width: 1000, height: 400 });
 

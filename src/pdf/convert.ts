@@ -200,13 +200,27 @@ async function embedRegionsBySourcePage(
   });
 
   const embedded: EmbeddedCrop[] = new Array(regions.length);
+  // One embedPages call shares fonts and images that the source pages already share.
+  const orderedIndexes = [...groups.keys()];
+  const embeddedByIndex = new Map<number, PDFEmbeddedPage>();
+  const pagesToEmbed = orderedIndexes.map((index) => {
+    const page = sourcePages[index];
+    if (!page) throw new Error(ko.sourcePageMissing(index + 1));
+    return page;
+  });
+  const embeddedPages = await outputDoc.embedPages(pagesToEmbed);
+  orderedIndexes.forEach((index, position) => {
+    const embeddedPage = embeddedPages[position];
+    if (!embeddedPage) throw new Error(ko.embedFailed);
+    embeddedByIndex.set(index, embeddedPage);
+  });
   for (const [sourcePageIndex, items] of groups) {
     const sourcePage = sourcePages[sourcePageIndex];
     if (!sourcePage) throw new Error(ko.sourcePageMissing(sourcePageIndex + 1));
     const pageBox = getEffectivePageBox(sourcePage);
     assertCropBoxesBounded(items.map((item) => item.crop), pageBox);
     const media = sourcePage.getMediaBox();
-    const [embeddedPage] = await outputDoc.embedPages([sourcePage]);
+    const embeddedPage = embeddedByIndex.get(sourcePageIndex);
     if (!embeddedPage) throw new Error(ko.embedFailed);
     for (const item of items) {
       embedded[item.order] = {
