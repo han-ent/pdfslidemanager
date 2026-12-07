@@ -523,7 +523,11 @@ function textBoxes(items: unknown[]): PageMarks['texts'] {
 function applyContentDecision(plan: PagePlan, marks: PageMarks, pageBox: PagePlan['pageBox']): PagePlan {
   const decision = reconcilePageContent(plan.cropBoxes, marks, pageBox, plan.layoutId);
   const planNeedsReview = plan.reviewState === 'review-needed';
-  const review = decision.review;
+  const wholePage = decision.crops.length === 1
+    && !!decision.crops[0]
+    && (decision.crops[0].width * decision.crops[0].height) / Math.max(1, pageBox.width * pageBox.height) > 0.85;
+  const collapsedGrid = planNeedsReview && /overlap|did not form a grid/i.test(plan.reason);
+  const review = decision.review || (wholePage && collapsedGrid);
   const same = decision.layoutId === plan.layoutId
     && review === planNeedsReview
     && decision.crops.length === plan.cropBoxes.length

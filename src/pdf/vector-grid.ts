@@ -82,12 +82,16 @@ export function detectVectorGrid(
   if (cards.length >= 3) return undefined;
   const drawn = rects.some((rect) => rect.source !== 'image' && !isPageBackground(rect, pageBox));
   if (hasText || drawn || (cards.length > 0 && cards.length < 3)) {
+    const rejectedCards = cards.length >= 2;
     return {
       kind: 'untouched',
       columns: 1,
       rows: 1,
+      ...(rejectedCards ? { review: true } : {}),
       crops: [{ x: pageBox.x, y: pageBox.y, width: pageBox.width, height: pageBox.height, row: 0, column: 0 }],
-      reason: 'No repeated slide-card grid, so this page stays one slide.',
+      reason: rejectedCards
+        ? 'Slide cards did not form a grid, so this page stays one slide and needs review.'
+        : 'No repeated slide-card grid, so this page stays one slide.',
     };
   }
   return undefined;
@@ -304,7 +308,12 @@ function clusterSlideCards(rects: readonly VectorRect[]): VectorRect[] {
 function sameCard(a: PdfBox, b: PdfBox): boolean {
   const intersection = overlapArea(a, b);
   const minArea = Math.min(a.width * a.height, b.width * b.height);
-  if (minArea > 0 && intersection / minArea >= 0.5) return true;
+  // A neighbour that overlaps this card is still a different slide. Only a shadow
+  // or an inner fill, whose center stays on this card, belongs to the same card.
+  const dx = Math.abs(a.x + a.width / 2 - (b.x + b.width / 2));
+  const dy = Math.abs(a.y + a.height / 2 - (b.y + b.height / 2));
+  const near = dx <= Math.max(a.width, b.width) * 0.35 && dy <= Math.max(a.height, b.height) * 0.35;
+  if (minArea > 0 && intersection / minArea >= 0.5 && near) return true;
   const similar = Math.max(a.width, b.width) / Math.max(1, Math.min(a.width, b.width)) < 1.35
     && Math.max(a.height, b.height) / Math.max(1, Math.min(a.height, b.height)) < 1.35;
   return similar && Math.abs(a.x - b.x) <= 8 && Math.abs(a.y - b.y) <= 8;
