@@ -6,7 +6,7 @@ import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, suggestVectorLayout,
 import { readPdfFile, type LoadedPdf } from './pdf/load';
 import { omitBlankManualCells } from './pdf/card-grid';
 import { renderedPageIsBlank } from './pdf/ink-crops';
-import { reconcilePageContent, type PageMarks } from './pdf/cell-content';
+import { reconcilePageContent, refineAgainstDocumentGrid, type PageMarks } from './pdf/cell-content';
 import { detectVectorGridOnPage, readVectorPaint, type VectorGridDetection } from './pdf/vector-grid';
 import { ANALYSIS_TARGET_WIDTH, renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
 import { readSavedLayouts, writeSavedLayouts } from './state/saved-layout-storage';
@@ -323,7 +323,10 @@ async function buildInitialPagePlans(pdf: LoadedPdf, sourceFileName: string): Pr
   const total = pdf.pageBoxes.length;
   const pages: PagePlan[] = pdf.pageBoxes.map((pageBox, index) => pendingAnalysisPlan(index, pageBox, total));
   if (pages.length === 0) return;
-  pages[0] = await analyzePagePlan(pdf, 0, pages[0]!.pageBox);
+  const marksByPage: PageMarks[] = [];
+  const first = await analyzePagePlan(pdf, 0, pages[0]!.pageBox);
+  pages[0] = first.plan;
+  marksByPage[0] = first.marks;
   const reveal = (statusMessage: string, finished = false): void => {
     const plan = buildConversionPlan(sourceFileName, pages, pdf.bytes.byteLength);
     if (state.phase !== 'ready') {
@@ -351,15 +354,19 @@ async function buildInitialPagePlans(pdf: LoadedPdf, sourceFileName: string): Pr
   for (let index = 1; index < pages.length; index += 1) {
     const pageBox = pages[index]?.pageBox;
     if (!pageBox || loadedPdf !== pdf) return;
-    pages[index] = await analyzePagePlan(pdf, index, pageBox);
+    const analyzed = await analyzePagePlan(pdf, index, pageBox);
+    pages[index] = analyzed.plan;
+    marksByPage[index] = analyzed.marks;
     if (loadedPdf !== pdf) return;
     reveal(ko.analyzingPage(index + 1, total));
   }
   if (loadedPdf !== pdf) return;
+  applyDocumentGrid(pages, marksByPage);
   reveal(ko.layoutsReady, true);
 }
 
-async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<PagePlan> {
+async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<{ plan: PagePlan; marks: PageMarks }> {
+  const emptyMarks: PageMarks = { texts: [], images: [], drawings: [], textKnown: false };
   try {
     const pdfPage = await pdf.pdfJsDocument.getPage(index + 1);
     const marks = await readPageMarks(pdfPage);
@@ -369,26 +376,72 @@ async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan[
       : await rasterPlan(pdf, index, pageBox);
     const plan = applyContentDecision(base, marks, pageBox);
     if (await plainBackgroundIsBlank(pdf, index, plan, marks, pageBox)) {
-      return createDetectedPagePlan(index, pageBox, {
-        layoutId: 'one-up',
-        confidence: 'review-needed',
-        reviewState: 'review-needed',
-        reason: 'This page has no visible content, so review it.',
-        score: 0.2,
-        source: 'projection-profile',
-        visualCropRects: [],
-      });
+      return {
+        marks,
+        plan: createDetectedPagePlan(index, pageBox, {
+          layoutId: 'one-up',
+          confidence: 'review-needed',
+          reviewState: 'review-needed',
+          reason: 'This page has no visible content, so review it.',
+          score: 0.2,
+          source: 'projection-profile',
+          visualCropRects: [],
+        }),
+      };
     }
-    return plan;
+    return { plan, marks };
   } catch {
     const suggestion = suggestLayoutFromPageBox(pageBox);
-    return createDetectedPlanFromSuggestion(index, pageBox, {
-      ...suggestion,
-      confidence: 'review-needed',
-      reviewState: 'review-needed',
-      reason: ko.analysisFailed(suggestion.reason),
-    }, 'analysis-failed');
+    return {
+      marks: emptyMarks,
+      plan: createDetectedPlanFromSuggestion(index, pageBox, {
+        ...suggestion,
+        confidence: 'review-needed',
+        reviewState: 'review-needed',
+        reason: ko.analysisFailed(suggestion.reason),
+      }, 'analysis-failed'),
+    };
   }
+}
+
+function applyDocumentGrid(pages: PagePlan[], marksByPage: readonly PageMarks[]): void {
+  const empty: PageMarks = { texts: [], images: [], drawings: [], textKnown: false };
+  const refined = refineAgainstDocumentGrid(pages.map((page, index) => ({
+    crops: page.cropBoxes,
+    pageBox: page.pageBox,
+    marks: marksByPage[index] ?? empty,
+    layoutId: page.layoutId,
+    review: page.reviewState === 'review-needed',
+    reason: page.reason,
+  })));
+  refined.forEach((decision, index) => {
+    const page = pages[index];
+    if (!page) return;
+    const same = decision.layoutId === page.layoutId
+      && decision.review === (page.reviewState === 'review-needed')
+      && decision.crops.length === page.cropBoxes.length
+      && decision.crops.every((crop, cropIndex) => {
+        const current = page.cropBoxes[cropIndex];
+        return !!current
+          && Math.abs(crop.x - current.x) < 0.5
+          && Math.abs(crop.y - current.y) < 0.5
+          && Math.abs(crop.width - current.width) < 0.5
+          && Math.abs(crop.height - current.height) < 0.5;
+      });
+    if (same) return;
+    pages[index] = createDetectedPagePlan(page.pageIndex, page.pageBox, {
+      layoutId: decision.layoutId,
+      confidence: decision.review ? 'review-needed' : 'high',
+      reviewState: decision.review ? 'review-needed' : 'ready',
+      reason: decision.reason || page.reason,
+      score: decision.review ? 0.5 : 0.9,
+      source: 'projection-profile',
+      visualCropRects: decision.crops.map((crop, cropIndex) => {
+        const visual = pdfBoxToVisualRect(crop, page.pageBox);
+        return { ...visual, order: cropIndex + 1, label: String(cropIndex + 1), row: 0, column: cropIndex, analysisRect: visual };
+      }),
+    });
+  });
 }
 
 async function plainBackgroundIsBlank(
@@ -461,6 +514,7 @@ function textBoxes(items: unknown[]): PageMarks['texts'] {
       y: text.transform[5] ?? 0,
       width: Math.max(1, text.width ?? 4),
       height: Math.max(1, height),
+      text: text.str,
     });
   }
   return boxes;
@@ -469,10 +523,7 @@ function textBoxes(items: unknown[]): PageMarks['texts'] {
 function applyContentDecision(plan: PagePlan, marks: PageMarks, pageBox: PagePlan['pageBox']): PagePlan {
   const decision = reconcilePageContent(plan.cropBoxes, marks, pageBox, plan.layoutId);
   const planNeedsReview = plan.reviewState === 'review-needed';
-  const onlyCrop = decision.crops.length === 1 ? decision.crops[0] : undefined;
-  const fullPage = !!onlyCrop && (onlyCrop.width * onlyCrop.height) / Math.max(1, pageBox.width * pageBox.height) > 0.85;
-  const clearsReview = !decision.review && (fullPage || (plan.layoutId === 'one-up' && plan.cropBoxes.length <= 1));
-  const review = decision.review || (planNeedsReview && !clearsReview);
+  const review = decision.review;
   const same = decision.layoutId === plan.layoutId
     && review === planNeedsReview
     && decision.crops.length === plan.cropBoxes.length

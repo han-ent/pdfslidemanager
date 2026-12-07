@@ -8,20 +8,20 @@ const PAGE: PageBox = { x: 0, y: 0, width: 728, height: 532 };
 describe('content-based cells', () => {
   const cells = grid(2, 2);
 
-  it('keeps a sparse titled slide and reviews a truly empty cell', () => {
+  it('drops a cell that only holds a page number and keeps a sparse title', () => {
     const marks = content({
       texts: [
-        { x: cells[0]!.x + 20, y: cells[0]!.y + 40, width: 80, height: 14 },
-        { x: cells[1]!.x + 24, y: cells[1]!.y + 80, width: 48, height: 12 },
-        { x: cells[3]!.x + 20, y: cells[3]!.y + 40, width: 90, height: 14 },
+        { x: cells[0]!.x + 20, y: cells[0]!.y + 40, width: 80, height: 14, text: '정의' },
+        { x: cells[1]!.x + 24, y: cells[1]!.y + 80, width: 48, height: 12, text: 'Tacrine' },
+        { x: cells[3]!.x + 20, y: cells[3]!.y + 40, width: 90, height: 14, text: '적응증' },
+        { x: cells[2]!.x + 4, y: cells[2]!.y + 2, width: 16, height: 10, text: '74' },
       ],
     });
     const decision = reconcilePageContent(cells, marks, PAGE, 'two-by-two');
     expect(decision.crops).toHaveLength(3);
-    expect(decision.review).toBe(true);
-    expect(decision.reason).toMatch(/Empty cell/);
+    expect(decision.review).toBe(false);
     expect(decision.crops.some((crop) => crop.x === cells[1]!.x)).toBe(true);
-    expect(decision.crops.some((crop) => crop.x === cells[2]!.x && crop.y === cells[2]!.y)).toBe(false);
+    expect(decision.crops.some((crop) => Math.abs(crop.x - cells[2]!.x) < 1 && Math.abs(crop.y - cells[2]!.y) < 1)).toBe(false);
   });
 
   it('keeps every cell of a 4-up page when each cell has text', () => {
@@ -64,30 +64,40 @@ describe('content-based cells', () => {
     expect(decision.crops).toHaveLength(1);
   });
 
-  it('crops a lone slide card and leaves the page whole when other text sits outside it', () => {
+  it('crops a lone slide even when a page number sits outside the card', () => {
     const card = { x: 40, y: 160, width: 320, height: 200 };
     const lone = reconcilePageContent(
       [{ x: 0, y: 0, width: 728, height: 532 }],
-      content({ drawings: [card], texts: [{ x: 60, y: 220, width: 40, height: 12 }] }),
+      content({
+        drawings: [card],
+        texts: [
+          { x: 60, y: 220, width: 40, height: 12, text: 'Tacrine' },
+          { x: 680, y: 6, width: 18, height: 10, text: '137' },
+        ],
+      }),
       PAGE,
       'one-up',
     );
     expect(lone.review).toBe(false);
     expect(lone.crops[0]).toMatchObject({ x: 40, width: 320 });
 
-    const withCaption = reconcilePageContent(
+    const cover = reconcilePageContent(
       [{ x: 0, y: 0, width: 728, height: 532 }],
       content({
         drawings: [card],
         texts: [
-          { x: 60, y: 220, width: 40, height: 12 },
-          { x: 40, y: 40, width: 80, height: 12 },
+          { x: 60, y: 220, width: 40, height: 12, text: 'card' },
+          { x: 80, y: 80, width: 200, height: 16, text: 'a' },
+          { x: 80, y: 60, width: 200, height: 16, text: 'b' },
+          { x: 420, y: 300, width: 180, height: 16, text: 'c' },
+          { x: 420, y: 270, width: 180, height: 16, text: 'd' },
         ],
       }),
       PAGE,
       'one-up',
     );
-    expect(withCaption.crops[0]?.width).toBe(PAGE.width);
+    expect(cover.crops[0]?.width).toBe(PAGE.width);
+    expect(cover.review).toBe(false);
   });
 
   it('keeps a full-bleed page that is one filled rectangle', () => {
