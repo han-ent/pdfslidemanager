@@ -260,6 +260,26 @@ function whiteRuns(gray: Uint8Array, width: number, height: number, axis: 'x' | 
   return runs;
 }
 
+/** A gap between two candidate cells is a slide gutter when its middle is almost white. */
+export function gapIsWhiteGutter(imageData: ImageData, axis: 'x' | 'y', start: number, end: number): boolean {
+  const length = axis === 'x' ? imageData.width : imageData.height;
+  const gap = end - start;
+  if (gap < Math.max(2, length * 0.008)) return false;
+  const gray = grayBuffer(imageData);
+  const inset = Math.max(0, Math.floor(gap * 0.2));
+  const innerStart = Math.floor(start) + inset;
+  const innerEnd = Math.ceil(end) - inset;
+  let white = 0;
+  let samples = 0;
+  const step = Math.max(1, Math.floor(Math.max(1, innerEnd - innerStart) / 5));
+  for (let index = innerStart; index < Math.max(innerStart + 1, innerEnd); index += step) {
+    if (index < 0 || index >= length) continue;
+    white += whiteFraction(gray, imageData.width, imageData.height, axis, index);
+    samples += 1;
+  }
+  return samples > 0 && white / samples >= 0.9;
+}
+
 function whiteFraction(gray: Uint8Array, width: number, height: number, axis: 'x' | 'y', index: number): number {
   const cross = axis === 'x' ? height : width;
   const from = Math.floor(cross * 0.08);

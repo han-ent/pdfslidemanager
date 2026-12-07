@@ -16,6 +16,7 @@ export interface InspectorPanelOptions {
   selectedSavedLayoutId?: string;
   saveCurrentLayoutDisabledReason?: string;
   similarPageRange?: string;
+  checkedPageRange?: string;
   draft?: InspectorDraft;
   onDraftChange?(draft: InspectorDraft): void;
   onLayoutChange(layoutId: LayoutPresetId): void;
@@ -46,6 +47,7 @@ export function createInspectorPanel({
   selectedSavedLayoutId = '',
   saveCurrentLayoutDisabledReason = '',
   similarPageRange = '',
+  checkedPageRange = '',
   draft = { scope: 'page', range: '', menuOpen: false },
   onDraftChange,
   onLayoutChange,
@@ -87,6 +89,8 @@ export function createInspectorPanel({
   });
   const pageRadio = createScopeRadio('page', ko.scopePage, 'apply-scope-page', state.scope === 'page');
   const similarRadio = createScopeRadio('similar', ko.scopeSimilar, 'apply-scope-similar', state.scope === 'similar');
+  const allRadio = createScopeRadio('all', ko.scopeAll, 'apply-scope-all', state.scope === 'all');
+  const checkedRadio = createScopeRadio('checked', ko.scopeChecked, 'apply-scope-checked', state.scope === 'checked');
   const rangeRadio = createScopeRadio('range', ko.scopeRange, 'apply-scope-range', state.scope === 'range');
   const rangeChoice = element('label', { className: 'scope-choice scope-choice-range' }, [
     rangeRadio,
@@ -96,9 +100,11 @@ export function createInspectorPanel({
   scopeGroup.append(
     element('label', { className: 'scope-choice' }, [pageRadio, element('span', { text: ko.scopePage })]),
     element('label', { className: 'scope-choice' }, [similarRadio, element('span', { text: ko.scopeSimilar })]),
+    element('label', { className: 'scope-choice' }, [allRadio, element('span', { text: ko.scopeAll })]),
+    element('label', { className: 'scope-choice' }, [checkedRadio, element('span', { text: ko.scopeChecked })]),
     rangeChoice,
   );
-  for (const radio of [pageRadio, similarRadio, rangeRadio]) {
+  for (const radio of [pageRadio, similarRadio, allRadio, checkedRadio, rangeRadio]) {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;
       state.scope = radio.value as ApplyScope;
@@ -114,6 +120,8 @@ export function createInspectorPanel({
   const rangeForScope = (): string => {
     if (state.scope === 'page') return String(page.pageNumber);
     if (state.scope === 'similar') return similarPageRange || String(page.pageNumber);
+    if (state.scope === 'all') return `1-${pageCount}`;
+    if (state.scope === 'checked') return checkedPageRange;
     return rangeInput.value;
   };
 

@@ -1,4 +1,18 @@
-import { degrees, PDFDocument, rgb, type PDFEmbeddedPage, type PDFPage } from 'pdf-lib';
+import {
+  clip,
+  drawObject,
+  endPath,
+  PDFDocument,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
+  rgb,
+  rotateRadians,
+  scale,
+  translate,
+  type PDFEmbeddedPage,
+  type PDFPage,
+} from 'pdf-lib';
 import { ko } from '../i18n';
 import type { ConversionPlan as AppConversionPlan, CropBox, ExportResult, PageBox, PdfBox, WorkloadWarning } from '../types';
 import { assertCropBoxesBounded } from './grid';
@@ -58,7 +72,7 @@ export async function convertPdfSlides(
   let completed = 0;
 
   for (const item of embedded) {
-    drawEmbeddedCrop(outputDoc, item.embeddedPage, item.crop, item.rotation);
+    drawEmbeddedCrop(outputDoc, item.embeddedPage, item.crop, item.rotation, item.originX, item.originY);
     completed += 1;
     onProgress?.({ completed, total: regions.length, label: item.label ?? String(completed) });
   }
@@ -163,12 +177,14 @@ interface EmbeddedCrop {
   embeddedPage: PDFEmbeddedPage;
   crop: PdfBox;
   rotation: number;
+  originX: number;
+  originY: number;
   label?: string;
 }
 
 /**
- * One embedPages call per source page shares copied image resources across that page's crops.
- * Calling embedPages once per crop duplicates every source image into every output page.
+ * Embed each source page once. Every crop draws that same form and clips to its rectangle,
+ * so images, fonts, and the content stream are stored a single time.
  */
 async function embedRegionsBySourcePage(
   outputDoc: PDFDocument,
@@ -184,30 +200,50 @@ async function embedRegionsBySourcePage(
   });
 
   const embedded: EmbeddedCrop[] = new Array(regions.length);
+  // One embedPages call shares fonts and images that the source pages already share.
+  const orderedIndexes = [...groups.keys()];
+  const embeddedByIndex = new Map<number, PDFEmbeddedPage>();
+  const pagesToEmbed = orderedIndexes.map((index) => {
+    const page = sourcePages[index];
+    if (!page) throw new Error(ko.sourcePageMissing(index + 1));
+    return page;
+  });
+  const embeddedPages = await outputDoc.embedPages(pagesToEmbed);
+  orderedIndexes.forEach((index, position) => {
+    const embeddedPage = embeddedPages[position];
+    if (!embeddedPage) throw new Error(ko.embedFailed);
+    embeddedByIndex.set(index, embeddedPage);
+  });
   for (const [sourcePageIndex, items] of groups) {
     const sourcePage = sourcePages[sourcePageIndex];
     if (!sourcePage) throw new Error(ko.sourcePageMissing(sourcePageIndex + 1));
     const pageBox = getEffectivePageBox(sourcePage);
     assertCropBoxesBounded(items.map((item) => item.crop), pageBox);
-    const embeddedPages = await outputDoc.embedPages(
-      items.map(() => sourcePage),
-      items.map((item) => ({
-        left: item.crop.x,
-        bottom: item.crop.y,
-        right: item.crop.x + item.crop.width,
-        top: item.crop.y + item.crop.height,
-      })),
-    );
-    items.forEach((item, index) => {
-      const embeddedPage = embeddedPages[index];
-      if (!embeddedPage) throw new Error(ko.embedFailed);
-      embedded[item.order] = { embeddedPage, crop: item.crop, rotation: pageBox.rotation ?? 0, ...(item.label ? { label: item.label } : {}) };
-    });
+    const media = sourcePage.getMediaBox();
+    const embeddedPage = embeddedByIndex.get(sourcePageIndex);
+    if (!embeddedPage) throw new Error(ko.embedFailed);
+    for (const item of items) {
+      embedded[item.order] = {
+        embeddedPage,
+        crop: item.crop,
+        rotation: pageBox.rotation ?? 0,
+        originX: media.x,
+        originY: media.y,
+        ...(item.label ? { label: item.label } : {}),
+      };
+    }
   }
   return embedded;
 }
 
-function drawEmbeddedCrop(outputDoc: PDFDocument, embeddedPage: PDFEmbeddedPage, crop: PdfBox, rotation: number): void {
+function drawEmbeddedCrop(
+  outputDoc: PDFDocument,
+  embeddedPage: PDFEmbeddedPage,
+  crop: PdfBox,
+  rotation: number,
+  originX = 0,
+  originY = 0,
+): void {
   const visualSize = visualCropSize(crop, rotation);
   const placement = fitCropWithinA4Landscape(visualSize);
   const outputPage = outputDoc.addPage([placement.pageWidth, placement.pageHeight]);
@@ -220,15 +256,24 @@ function drawEmbeddedCrop(outputDoc: PDFDocument, embeddedPage: PDFEmbeddedPage,
   });
   const normalizedRotation = normalizePageRotation(rotation);
   const swapped = normalizedRotation === 90 || normalizedRotation === 270;
-  const origin = rotatedDrawOrigin(placement, rotation);
-  outputPage.drawPage(embeddedPage, {
-    x: origin.x,
-    y: origin.y,
-    // Width/height are in the embedded page's own (unrotated) axes.
-    width: swapped ? placement.drawHeight : placement.drawWidth,
-    height: swapped ? placement.drawWidth : placement.drawHeight,
-    ...(origin.rotate !== 0 ? { rotate: degrees(origin.rotate) } : {}),
-  });
+  const xScale = (swapped ? placement.drawHeight : placement.drawWidth) / crop.width;
+  const yScale = (swapped ? placement.drawWidth : placement.drawHeight) / crop.height;
+  const anchor = rotatedDrawOrigin(placement, rotation);
+  const localX = crop.x - originX;
+  const localY = crop.y - originY;
+  const xObjectKey = outputPage.node.newXObject('EmbeddedPdfPage', embeddedPage.ref);
+  outputPage.pushOperators(
+    pushGraphicsState(),
+    rectangle(placement.drawX, placement.drawY, placement.drawWidth, placement.drawHeight),
+    clip(),
+    endPath(),
+    translate(anchor.x, anchor.y),
+    rotateRadians((anchor.rotate * Math.PI) / 180),
+    scale(xScale, yScale),
+    translate(-localX, -localY),
+    drawObject(xObjectKey),
+    popGraphicsState(),
+  );
 }
 
 function normalizePageRotation(rotation: number): number {

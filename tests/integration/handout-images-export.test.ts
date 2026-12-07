@@ -2,7 +2,7 @@ import { createCanvas } from 'canvas';
 import { degrees, PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { convertPdfSlides } from '../../src/pdf/convert';
-import { buildConversionPlan, createDetectedPagePlan } from '../../src/pdf/grid';
+import { applyCropBoxOverride, buildConversionPlan, createDetectedPagePlan, createPagePlan } from '../../src/pdf/grid';
 import { suggestLayoutForPdfPage } from '../../src/pdf/layout-detect';
 import type { PageBox, PdfBox } from '../../src/types';
 
@@ -19,7 +19,7 @@ describe('embedded image cells and export size', () => {
     }
     for (const plan of plans) {
       expect(plan.layoutId).toBe('two-by-two');
-      expect(plan.reviewState).toBe('ready');
+      expect(plan.reviewState).toBe('review-needed');
       expect(plan.cropBoxes).toHaveLength(3);
       expect(meanIoU(plan.cropBoxes, expectedImageBoxes([3]))).toBeGreaterThanOrEqual(0.9);
     }
@@ -49,6 +49,40 @@ describe('embedded image cells and export size', () => {
     expect(result.outputPageCount).toBe(plan.cropBoxes.length);
     expect(result.bytes.byteLength).toBeLessThanOrEqual(bytes.byteLength * 1.2);
     expect(result.sourceHashBefore).toBe(result.sourceHashAfter);
+  });
+
+  it('copies a shared image once when several pages are cropped', async () => {
+    const pdf = await PDFDocument.create();
+    const png = noisyPng(420, 300, 9);
+    const image = await pdf.embedPng(png);
+    const pageBox = { x: 0, y: 0, width: PAGE_W, height: PAGE_H };
+    for (let index = 0; index < 2; index += 1) {
+      const page = pdf.addPage([PAGE_W, PAGE_H]);
+      page.drawImage(image, { x: 36, y: 150, width: 300, height: 220 });
+      page.drawImage(image, { x: 390, y: 150, width: 300, height: 220 });
+    }
+    const bytes = await pdf.save();
+    const crops = [
+      { x: 36, y: 150, width: 300, height: 220 },
+      { x: 390, y: 150, width: 300, height: 220 },
+    ];
+    const pages = [0, 1].map((pageIndex) => applyCropBoxOverride(createPagePlan(pageIndex, pageBox, 'two-up-horizontal'), {
+      cropBoxes: crops.map((crop, order) => ({
+        ...crop,
+        left: crop.x,
+        bottom: crop.y,
+        pageIndex,
+        pageNumber: pageIndex + 1,
+        order: order + 1,
+        label: String(order + 1),
+        row: 0,
+        column: order,
+      })),
+      reason: 'Two shared images.',
+    }));
+    const result = await convertPdfSlides(bytes, buildConversionPlan('shared.pdf', pages, bytes.byteLength));
+    expect(result.outputPageCount).toBe(4);
+    expect(result.bytes.byteLength).toBeLessThan(bytes.byteLength * 1.8);
   });
 });
 

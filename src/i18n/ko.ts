@@ -97,14 +97,19 @@ export const ko = {
   applyScope: '적용 범위',
   scopePage: '이 쪽만',
   scopeSimilar: '같은 모양 쪽 전부',
+  scopeAll: '모든 쪽',
+  scopeChecked: '선택한 쪽',
   scopeRange: '범위 입력',
+  checkedPagesAria: '적용할 쪽 선택',
+  checkPage: (pageNumber: number): string => `${pageNumber}쪽 선택`,
+  noCheckedPages: '적용할 쪽을 먼저 선택하세요.',
   rangePlaceholder: '2-8',
   rangeAria: '적용할 쪽 범위',
   apply: '적용',
   resetPage: '되돌리기',
   copyCrop: '자르기 복사',
   saveCropHeading: '자르기 저장',
-  saveHint: '이 PDF를 보는 동안만 유지됩니다.',
+  saveHint: '자르기 비율만 이 브라우저에 저장됩니다. PDF는 저장되지 않습니다.',
   saveCurrent: '현재 자르기 저장',
   savedLayout: '저장한 자르기',
   chooseSaved: '저장 항목 선택',
@@ -185,7 +190,7 @@ export const ko = {
   pageIndexOutside: (index: number): string => `${index}쪽은 불러온 PDF 범위를 벗어났습니다.`,
   layoutDefault: (index: number): string => `레이아웃 ${index}`,
 
-  savedStatus: (name: string): string => `‘${name}’을(를) 이 세션에 저장했습니다.`,
+  savedStatus: (name: string): string => `‘${name}’을(를) 이 브라우저에 저장했습니다.`,
   noneSelected: '저장한 자르기를 선택하지 않았습니다.',
   selectedSaved: (name: string): string => `‘${name}’을(를) 선택했습니다.`,
   renamedSaved: (name: string): string => `이름을 ‘${name}’(으)로 바꿨습니다.`,
@@ -203,7 +208,7 @@ export const layoutLabels: Readonly<Record<LayoutPresetId, string>> = Object.fre
   'three-by-two': '3×2',
 });
 
-export type ApplyScope = 'page' | 'similar' | 'range';
+export type ApplyScope = 'page' | 'similar' | 'all' | 'checked' | 'range';
 
 type StringMessage<T> = T extends (...args: infer A) => unknown ? (...args: A) => string : string;
 

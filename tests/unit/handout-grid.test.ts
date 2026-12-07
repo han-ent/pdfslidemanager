@@ -36,7 +36,7 @@ describe('light-gray handout grids', () => {
   it.each([1, 2, 3])('skips %i empty card slots', (emptyCount) => {
     const empty = [3, 2, 1, 0].slice(0, emptyCount);
     const suggestion = detectPainted(paintHandout({ width: 1200, columns: 2, rows: 2, borderGray: 186, empty }));
-    expect(suggestion.reviewState).toBe('ready');
+    expect(suggestion.reviewState).toBe('review-needed');
     expect(suggestion.visualCropRects).toHaveLength(4 - emptyCount);
     const expected = cardFrames({ columns: 2, rows: 2, empty }).map((frame) => toVisual(frame, PAGE));
     expect(meanIoU(suggestion.visualCropRects, expected)).toBeGreaterThanOrEqual(0.9);

@@ -86,6 +86,8 @@ export interface CropTemplate {
   columns: number;
   rows: number;
   readingOrder: ReadingOrder;
+  /** `ratio` rects are fractions of the visual page, so the same template fits other page sizes. */
+  unit?: 'ratio';
   rects: CropTemplateRect[];
 }
 

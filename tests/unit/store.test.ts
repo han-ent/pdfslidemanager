@@ -4,7 +4,7 @@ import { initialState, reduceAppState, type AppState } from '../../src/state/sto
 import type { CropBox, ExportResult, LayoutPresetId, PageBox, PagePlan } from '../../src/types';
 
 describe('app state reducer', () => {
-  it('clears stale layouts, selection, document, pages, plan, and export state when a new PDF load starts', () => {
+  it('clears the open PDF when a new load starts and keeps saved crop layouts', () => {
     const stalePage = createPagePlan(0, 'two-by-two');
     const staleSavedState = reduceAppState(createReadyState([stalePage]), {
       type: 'save-saved-layout',
@@ -44,8 +44,8 @@ describe('app state reducer', () => {
       sourceFileName: '',
       sourceByteLength: 0,
       sourceHash: '',
-      savedLayouts: [],
-      selectedSavedLayoutId: null,
+      savedLayouts: staleSavedState.savedLayouts,
+      selectedSavedLayoutId: 'stale-layout',
     });
     expect(loading.pages).toEqual([]);
     expect(loading.initialPages).toEqual([]);
@@ -54,7 +54,7 @@ describe('app state reducer', () => {
     expect(loading.document).toBeNull();
   });
 
-  it('clears stale saved layouts and selection when a new PDF finishes loading', () => {
+  it('keeps saved crop layouts when a new PDF finishes loading', () => {
     const stalePage = createPagePlan(0, 'two-by-two');
     const staleState = reduceAppState(createReadyState([stalePage]), {
       type: 'save-saved-layout',
@@ -76,8 +76,8 @@ describe('app state reducer', () => {
     expect(loaded.sourceFileName).toBe('new.pdf');
     expect(loaded.pages).toEqual([newPage]);
     expect(loaded.selectedPageIndex).toBe(0);
-    expect(loaded.savedLayouts).toEqual([]);
-    expect(loaded.selectedSavedLayoutId).toBeNull();
+    expect(loaded.savedLayouts.map((layout) => layout.id)).toEqual(['stale-layout']);
+    expect(loaded.selectedSavedLayoutId).toBe('stale-layout');
   });
 
   it('resets loaded layouts and selection back to the empty app state', () => {
@@ -103,7 +103,11 @@ describe('app state reducer', () => {
       statusMessage: 'Suggested layouts are ready. Review the preview before export.',
     };
 
-    expect(reduceAppState(staleState, { type: 'reset' })).toEqual(initialState);
+    const reset = reduceAppState(staleState, { type: 'reset' });
+    expect(reset.phase).toBe('empty');
+    expect(reset.pages).toEqual([]);
+    expect(reset.savedLayouts.map((layout) => layout.id)).toEqual(['layout-a']);
+    expect(reset.selectedSavedLayoutId).toBe('layout-a');
   });
 
   it('tracks drag state without leaving stale errors', () => {
@@ -133,7 +137,7 @@ describe('app state reducer', () => {
     expect(loaded.error).toBeNull();
   });
 
-  it('starts without saved crop layouts and clears them on PDF load and reset', () => {
+  it('keeps saved crop layouts when another PDF is loaded or the workspace is reset', () => {
     const ready = createReadyState();
     const withSaved = reduceAppState(ready, {
       type: 'save-saved-layout',
@@ -156,18 +160,15 @@ describe('app state reducer', () => {
 
     expect(initialState.savedLayouts).toEqual([]);
     expect(initialState.selectedSavedLayoutId).toBeNull();
-    expect(loaded.savedLayouts).toEqual([]);
-    expect(loaded.selectedSavedLayoutId).toBeNull();
+    expect(loaded.savedLayouts.map((layout) => layout.id)).toEqual(['layout-a']);
+    expect(loaded.selectedSavedLayoutId).toBe('layout-a');
 
     const savedAgain = reduceAppState(ready, {
       type: 'save-saved-layout',
       page: ready.pages[0]!,
       options: { id: 'layout-b' },
     });
-    expect(reduceAppState(savedAgain, { type: 'reset' })).toMatchObject({
-      savedLayouts: [],
-      selectedSavedLayoutId: null,
-    });
+    expect(reduceAppState(savedAgain, { type: 'reset' }).savedLayouts.map((layout) => layout.id)).toEqual(['layout-b']);
   });
 
   it('saves, selects, renames, updates, and deletes session-only saved crop layouts', () => {
@@ -190,7 +191,8 @@ describe('app state reducer', () => {
     expect(saved).not.toHaveProperty('persistedSavedLayouts');
 
     ready.pages[0]!.cropBoxes[0]!.x = 999;
-    expect(saved.savedLayouts[0]?.template.rects[0]).toMatchObject({ x: 20, y: 80, width: 220, height: 280 });
+    expect(saved.savedLayouts[0]?.template.unit).toBe('ratio');
+    expect(saved.savedLayouts[0]?.template.rects[0]).toMatchObject({ x: 20 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 });
 
     const unselected = reduceAppState(saved, { type: 'select-saved-layout', savedLayoutId: null });
     expect(unselected.selectedSavedLayoutId).toBeNull();
@@ -230,8 +232,8 @@ describe('app state reducer', () => {
     const updated = reduceAppState(renamed, { type: 'update-saved-layout', savedLayoutId: 'layout-a', page: editedSource });
     expect(updated.savedLayouts[0]).toMatchObject({ id: 'layout-a', name: 'Intro', sourcePageIndex: 0, sourcePageNumber: 1 });
     expect(updated.savedLayouts[0]?.template.rects.map((rect) => [rect.label, pickBox(rect)])).toEqual([
-      ['Wide A', { x: 40, y: 70, width: 180, height: 260 }],
-      ['Wide B', { x: 360, y: 70, width: 180, height: 260 }],
+      ['Wide A', { x: 40 / 600, y: 70 / 400, width: 180 / 600, height: 260 / 400 }],
+      ['Wide B', { x: 360 / 600, y: 70 / 400, width: 180 / 600, height: 260 / 400 }],
     ]);
 
     const deleted = reduceAppState(updated, { type: 'delete-saved-layout', savedLayoutId: 'layout-a' });
@@ -327,16 +329,16 @@ describe('app state reducer', () => {
     originalPage.cropBoxes[0]!.x = 250;
     originalPage.cropBoxes[0]!.left = 250;
 
-    expect(savedRect?.x).toBe(10);
-    expect(saved.savedLayouts[0]?.template.rects[0]?.x).toBe(10);
+    expect(savedRect?.x).toBeCloseTo(10 / 612);
+    expect(saved.savedLayouts[0]?.template.rects[0]?.x).toBeCloseTo(10 / 612);
 
     const editedPage = createPagePlan(0, 'two-by-two', {
       cropBoxes: [createCropBox(0, { x: 250, y: 20, width: 90, height: 110 })],
     });
     const updated = reduceAppState(saved, { type: 'update-saved-layout', savedLayoutId: 'layout-a', page: editedPage });
 
-    expect(updated.savedLayouts[0]?.template.rects[0]?.x).toBe(250);
-    expect(saved.savedLayouts[0]?.template.rects[0]?.x).toBe(10);
+    expect(updated.savedLayouts[0]?.template.rects[0]?.x).toBeCloseTo(250 / 612);
+    expect(saved.savedLayouts[0]?.template.rects[0]?.x).toBeCloseTo(10 / 612);
     expect(updated.selectedSavedLayoutId).toBe('layout-a');
   });
 });

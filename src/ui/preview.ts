@@ -35,7 +35,9 @@ const RESIZE_HANDLES: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', '
 export interface ThumbnailRailOptions {
   pages: readonly PagePlan[];
   selectedPageIndex: number;
+  checkedPageIndexes?: ReadonlySet<number>;
   onSelectPage(pageIndex: number): void;
+  onTogglePageCheck?(pageIndex: number): void;
 }
 
 export interface PreviewCropSelection {
@@ -81,19 +83,33 @@ export interface PreviewStageOptions {
   onUpdateCropBoxes?(change: PreviewCropBoxesChange): void;
 }
 
-export function createThumbnailRail({ pages, selectedPageIndex, onSelectPage }: ThumbnailRailOptions): HTMLElement {
+export function createThumbnailRail({ pages, selectedPageIndex, checkedPageIndexes, onSelectPage, onTogglePageCheck }: ThumbnailRailOptions): HTMLElement {
   const rail = element('nav', { className: 'thumbnail-rail', attrs: { 'aria-label': ko.pagesNav } });
   const list = element('ol', { className: 'thumbnail-list' });
   pages.forEach((page, index) => {
+    const checkbox = element('input', {
+      className: 'thumbnail-check',
+      attrs: {
+        type: 'checkbox',
+        'aria-label': ko.checkPage(page.pageNumber),
+        'data-testid': `page-check-${page.pageNumber}`,
+      },
+    }) as HTMLInputElement;
+    checkbox.checked = checkedPageIndexes?.has(index) ?? false;
+    checkbox.addEventListener('click', (event) => {
+      event.stopPropagation();
+    });
+    checkbox.addEventListener('change', () => onTogglePageCheck?.(index));
     const button = element('button', {
       className: thumbnailButtonClassName(page, index === selectedPageIndex),
       attrs: {
         type: 'button',
         'aria-current': index === selectedPageIndex ? 'page' : 'false',
         'aria-label': ko.pageButton(page.pageNumber),
-        title: page.reviewState === 'review-needed' ? `${ko.pageButton(page.pageNumber)} · ${ko.reviewNeeded}` : ko.pageButton(page.pageNumber),
+        title: page.reviewState === 'review-needed' && !isPendingAnalysisReason(page.reason) ? `${ko.pageButton(page.pageNumber)} · ${ko.reviewNeeded}` : ko.pageButton(page.pageNumber),
       },
     }, [
+      checkbox,
       element('span', { className: 'thumbnail-page-number', text: String(page.pageNumber) }),
     ]);
     button.addEventListener('pointerdown', (event) => {
@@ -118,8 +134,12 @@ export function createThumbnailRail({ pages, selectedPageIndex, onSelectPage }: 
 function thumbnailButtonClassName(page: PagePlan, selected: boolean): string {
   const classes = ['thumbnail-button'];
   if (selected) classes.push('is-selected');
-  if (page.reviewState === 'review-needed') classes.push('is-review');
+  if (page.reviewState === 'review-needed' && !isPendingAnalysisReason(page.reason)) classes.push('is-review');
   return classes.join(' ');
+}
+
+export function isPendingAnalysisReason(reason: string): boolean {
+  return reason.includes('분석 중') || reason.includes('Analyzing');
 }
 
 function thumbnailIndexForKey(key: string, index: number, pageCount: number): number | null {
