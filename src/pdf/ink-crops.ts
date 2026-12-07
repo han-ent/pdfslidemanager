@@ -12,9 +12,15 @@ export interface InkCropDecision {
 }
 
 /**
- * Judge crops by ink in the rendered page. A nearly white cell is not a slide.
- * A page that clearly has content always keeps at least one crop.
+ * Pixel ink is only a backup. The app decides blank cells from text items,
+ * images, and drawings in cell-content.ts, because a pdf.js render can omit
+ * text and make a full slide look empty.
  */
+/** True when a finished render is under 0.5% non-white. Do not use this on a page that has text. */
+export function renderedPageIsBlank(imageData: ImageData): boolean {
+  return inkFraction(imageData, { x: 0, y: 0, width: imageData.width, height: imageData.height }, 0) < 0.005;
+}
+
 export function refineCropsWithInk(
   crops: readonly PdfBox[],
   imageData: ImageData,

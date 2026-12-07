@@ -354,9 +354,16 @@ function orderCropBoxesByVisualReadingOrder(cropBoxes: readonly CropBox[], pageB
 }
 
 function compareVisualRects(a: VisualRect, b: VisualRect, readingOrder: ReadingOrder): number {
+  // Boxes in one row often differ by a few points. Band them so the bottom row
+  // stays left-to-right instead of slipping in by raw y.
   return readingOrder === 'column-major'
-    ? compareNumbers(a.x, b.x) || compareNumbers(a.y, b.y)
-    : compareNumbers(a.y, b.y) || compareNumbers(a.x, b.x);
+    ? compareBand(a.x, b.x) || compareNumbers(a.y, b.y)
+    : compareBand(a.y, b.y) || compareNumbers(a.x, b.x);
+}
+
+function compareBand(a: number, b: number): number {
+  if (Math.abs(a - b) <= 8) return 0;
+  return a < b ? -1 : 1;
 }
 
 function compareNumbers(a: number, b: number): number {

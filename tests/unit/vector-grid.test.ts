@@ -67,6 +67,21 @@ describe('vector slide cards', () => {
     expect(inferred?.review).toBeUndefined();
   });
 
+  it('keeps a sparse title slide that has text and no inner fill', () => {
+    const slots = cardSlots(2, 1);
+    const full = paintCards({ columns: 2, rows: 1, empty: [1] });
+    const frame: VectorRect = { ...slots[1]!, filled: true, stroked: true };
+    const grid = detectVectorGrid(
+      [...full, frame],
+      PAGE,
+      true,
+      [{ x: slots[1]!.x + 24, y: slots[1]!.y + 80, width: 52, height: 14 }],
+    );
+    expect(grid?.crops).toHaveLength(2);
+    expect(grid?.review).toBeUndefined();
+    expect(grid?.crops.some((crop) => Math.abs(crop.x - slots[1]!.x) < 2)).toBe(true);
+  });
+
   it('keeps a title page as one slide when there is no repeated card grid', () => {
     const bands: VectorRect[] = [
       { x: 80, y: 360, width: 520, height: 48, filled: true, stroked: false },

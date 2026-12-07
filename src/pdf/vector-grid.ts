@@ -1,5 +1,6 @@
 import { OPS } from 'pdfjs-dist';
 import type { PageBox, PdfBox } from '../types';
+import { passesSlideBox } from './cell-content';
 import { pdfBoxToVisualRect } from './grid';
 import type { PdfJsPageLike } from './load';
 
@@ -54,10 +55,15 @@ const IDENTITY = [1, 0, 0, 1, 0, 0];
  * to qualify. A 2-column by 1- or 2-row arrangement is split; anything else is
  * left for the raster detector, except a text page with no cards, which stays 1-up.
  */
-export function detectVectorGrid(rects: readonly VectorRect[], pageBox: PageBox, hasText: boolean): VectorGridDetection | undefined {
+export function detectVectorGrid(
+  rects: readonly VectorRect[],
+  pageBox: PageBox,
+  hasText: boolean,
+  texts: readonly PdfBox[] = [],
+): VectorGridDetection | undefined {
   const slideRects = rects.filter((rect) => isSlideSized(rect, pageBox));
   const cards = clusterSlideCards(slideRects);
-  const grid = arrangeCards(cards, pageBox, rects);
+  const grid = arrangeCards(cards, pageBox, rects, texts);
   if (grid) return guardGrid(grid, pageBox);
   // One slide-sized card in an otherwise empty sheet is that slide, not the whole page.
   if (cards.length === 1 && isLoneSlideCell(cards[0]!, pageBox)) {
@@ -92,15 +98,37 @@ function isPageBackground(rect: PdfBox, pageBox: PageBox): boolean {
 }
 
 function isLoneSlideCell(rect: PdfBox, pageBox: PageBox): boolean {
-  const fraction = (rect.width * rect.height) / Math.max(1, pageBox.width * pageBox.height);
-  return fraction >= 0.08 && fraction <= 0.42 && !isPageBackground(rect, pageBox);
+  return passesSlideBox(rect, pageBox);
 }
 
 export async function detectVectorGridOnPage(page: PdfJsPageLike, pageBox: PageBox): Promise<VectorGridDetection | undefined> {
   if (!page.getOperatorList) return undefined;
   const operatorList = await page.getOperatorList();
   const read = readVectorPaint(operatorList.fnArray, operatorList.argsArray);
-  return detectVectorGrid(read.rects, pageBox, read.hasText);
+  return detectVectorGrid(read.rects, pageBox, read.hasText, await textItemBoxes(page));
+}
+
+async function textItemBoxes(page: PdfJsPageLike): Promise<PdfBox[]> {
+  if (!page.getTextContent) return [];
+  try {
+    const content = await page.getTextContent();
+    const boxes: PdfBox[] = [];
+    for (const item of content.items) {
+      if (!item || typeof item !== 'object' || !('str' in item)) continue;
+      const text = item as { str?: string; width?: number; height?: number; transform?: number[] };
+      if (!text.str?.trim() || !text.transform || text.transform.length < 6) continue;
+      const height = text.height ?? (Math.hypot(text.transform[2] ?? 0, text.transform[3] ?? 0) || 8);
+      boxes.push({
+        x: text.transform[4] ?? 0,
+        y: text.transform[5] ?? 0,
+        width: Math.max(1, text.width ?? 4),
+        height: Math.max(1, height),
+      });
+    }
+    return boxes;
+  } catch {
+    return [];
+  }
 }
 
 export function readVectorPaint(fnArray: ArrayLike<number>, argsArray: ArrayLike<unknown>): { rects: VectorRect[]; hasText: boolean } {
@@ -274,9 +302,11 @@ function clusterSlideCards(rects: readonly VectorRect[]): VectorRect[] {
 
 function sameCard(a: PdfBox, b: PdfBox): boolean {
   const intersection = overlapArea(a, b);
-  if (intersection <= 0) return false;
   const minArea = Math.min(a.width * a.height, b.width * b.height);
-  return minArea > 0 && intersection / minArea >= 0.72;
+  if (minArea > 0 && intersection / minArea >= 0.5) return true;
+  const similar = Math.max(a.width, b.width) / Math.max(1, Math.min(a.width, b.width)) < 1.35
+    && Math.max(a.height, b.height) / Math.max(1, Math.min(a.height, b.height)) < 1.35;
+  return similar && Math.abs(a.x - b.x) <= 8 && Math.abs(a.y - b.y) <= 8;
 }
 
 function overlapArea(a: PdfBox, b: PdfBox): number {
@@ -292,7 +322,12 @@ function representativeCard(group: readonly VectorRect[]): VectorRect {
   return pool.reduce((best, rect) => (rect.width * rect.height > best.width * best.height ? rect : best));
 }
 
-function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: readonly VectorRect[]): VectorGridDetection | undefined {
+function arrangeCards(
+  cards: readonly VectorRect[],
+  pageBox: PageBox,
+  allRects: readonly VectorRect[],
+  texts: readonly PdfBox[],
+): VectorGridDetection | undefined {
   if (cards.length < 2) return undefined;
   const placed = cards.map((card) => ({ card, visual: pdfBoxToVisualRect(card, pageBox) }));
   const widthTolerance = median(placed.map((item) => item.visual.width)) * 0.45;
@@ -323,8 +358,8 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
     }
   }
   if (occupied.length < 2) return undefined;
-  const kept = dropBlankCells(occupied, allRects);
-  const completed = inferMissingCell(kept, rows.length, allRects);
+  const kept = dropBlankCells(occupied, allRects, texts);
+  const completed = inferMissingCell(kept, rows.length, allRects, texts);
   const padded = separateOverlaps(padWithinGaps(completed, pageBox));
   const empty = rows.length * columns.length - padded.length;
   return {
@@ -361,12 +396,21 @@ function contentFraction(card: PdfBox & { source?: VectorRect['source'] }, rects
 function dropBlankCells(
   cards: Array<VectorRect & VectorCrop & { visual: PdfBox }>,
   rects: readonly VectorRect[],
+  texts: readonly PdfBox[],
 ): Array<VectorRect & VectorCrop & { visual: PdfBox }> {
   if (cards.length < 2) return cards;
-  const scored = cards.map((card) => ({ card, score: contentFraction(card, rects) }));
+  const scored = cards.map((card) => ({ card, score: boxContainsText(card, texts) ? 1 : contentFraction(card, rects) }));
   const strong = scored.filter((item) => item.score >= 0.2);
   if (strong.length === 0 || strong.length === cards.length) return cards;
   return strong.map((item) => item.card);
+}
+
+function boxContainsText(box: PdfBox, texts: readonly PdfBox[]): boolean {
+  return texts.some((text) => {
+    const x = text.x + text.width / 2;
+    const y = text.y + text.height / 2;
+    return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+  });
 }
 
 /** When three cells of a 2×2 are present, fill the fourth if that slot has any real content. */
@@ -374,6 +418,7 @@ function inferMissingCell(
   cards: Array<VectorRect & VectorCrop & { visual: PdfBox }>,
   rows: number,
   rects: readonly VectorRect[],
+  texts: readonly PdfBox[],
 ): Array<VectorCrop & { visual: PdfBox }> {
   if (rows !== 2 || cards.length !== 3) return cards;
   let missingRow = -1;
@@ -392,7 +437,7 @@ function inferMissingCell(
   const sameColumn = cards.find((card) => card.column === missingColumn);
   if (!sameRow || !sameColumn) return cards;
   const predicted: PdfBox = { x: sameColumn.x, y: sameRow.y, width: sameColumn.width, height: sameRow.height };
-  if (contentFraction(predicted, rects) < 0.2) return cards;
+  if (!boxContainsText(predicted, texts) && contentFraction(predicted, rects) < 0.2) return cards;
   return [...cards, { ...predicted, row: missingRow, column: missingColumn, visual: predicted, filled: true, stroked: false }];
 }
 

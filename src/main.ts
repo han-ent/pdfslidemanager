@@ -5,8 +5,9 @@ import { applyCropBoxOverride, applyCropTemplateToPageRange, applyLayoutToPageRa
 import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, suggestVectorLayout, type LayoutSuggestion } from './pdf/layout-detect';
 import { readPdfFile, type LoadedPdf } from './pdf/load';
 import { omitBlankManualCells } from './pdf/card-grid';
-import { refineCropsWithInk } from './pdf/ink-crops';
-import { detectVectorGridOnPage, type VectorGridDetection } from './pdf/vector-grid';
+import { renderedPageIsBlank } from './pdf/ink-crops';
+import { reconcilePageContent, type PageMarks } from './pdf/cell-content';
+import { detectVectorGridOnPage, readVectorPaint, type VectorGridDetection } from './pdf/vector-grid';
 import { ANALYSIS_TARGET_WIDTH, renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
 import { readSavedLayouts, writeSavedLayouts } from './state/saved-layout-storage';
 import { initialState, reducer, type AppState } from './state/store';
@@ -360,29 +361,25 @@ async function buildInitialPagePlans(pdf: LoadedPdf, sourceFileName: string): Pr
 
 async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<PagePlan> {
   try {
+    const pdfPage = await pdf.pdfJsDocument.getPage(index + 1);
+    const marks = await readPageMarks(pdfPage);
     const vectorSuggestion = await suggestVectorLayout(pdf.pdfJsDocument, index + 1, pageBox);
-    const vectorPlan = vectorSuggestion
+    const base = vectorSuggestion
       ? createDetectedPlanFromSuggestion(index, pageBox, vectorSuggestion, 'projection-profile')
-      : undefined;
-    if (vectorPlan && !needsInkCheck(vectorPlan, pageBox)) return vectorPlan;
-    const analysis = await renderPdfPageForAnalysisWithMetadata(
-      pdf.pdfJsDocument,
-      index + 1,
-      vectorPlan ? 480 : ANALYSIS_TARGET_WIDTH,
-    );
-    const base = vectorPlan ?? createDetectedPlanFromSuggestion(
-      index,
-      pageBox,
-      await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox),
-      'projection-profile',
-      analysis.metadata,
-    );
-    try {
-      await pdf.pdfJsDocument.cleanup?.();
-    } catch {
-      // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
+      : await rasterPlan(pdf, index, pageBox);
+    const plan = applyContentDecision(base, marks, pageBox);
+    if (await plainBackgroundIsBlank(pdf, index, plan, marks, pageBox)) {
+      return createDetectedPagePlan(index, pageBox, {
+        layoutId: 'one-up',
+        confidence: 'review-needed',
+        reviewState: 'review-needed',
+        reason: 'This page has no visible content, so review it.',
+        score: 0.2,
+        source: 'projection-profile',
+        visualCropRects: [],
+      });
     }
-    return applyInkDecision(base, analysis.imageData, pageBox);
+    return plan;
   } catch {
     const suggestion = suggestLayoutFromPageBox(pageBox);
     return createDetectedPlanFromSuggestion(index, pageBox, {
@@ -394,22 +391,97 @@ async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan[
   }
 }
 
-function needsInkCheck(plan: PagePlan, pageBox: PagePlan['pageBox']): boolean {
-  if (plan.cropBoxes.length !== 1) return true;
-  const crop = plan.cropBoxes[0]!;
-  return (crop.width * crop.height) / Math.max(1, pageBox.width * pageBox.height) > 0.72;
+async function plainBackgroundIsBlank(
+  pdf: LoadedPdf,
+  index: number,
+  plan: PagePlan,
+  marks: PageMarks,
+  pageBox: PagePlan['pageBox'],
+): Promise<boolean> {
+  if (!marks.textKnown || marks.texts.length > 0 || marks.images.length > 0) return false;
+  const crop = plan.cropBoxes.length === 1 ? plan.cropBoxes[0] : undefined;
+  if (!crop || (crop.width * crop.height) / Math.max(1, pageBox.width * pageBox.height) <= 0.85) return false;
+  const onlyBackground = marks.drawings.every((drawing) => (
+    (drawing.width >= pageBox.width * 0.9 && drawing.height >= pageBox.height * 0.9)
+    || drawing.width * drawing.height < 40
+  ));
+  if (!onlyBackground) return false;
+  const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, 240);
+  return renderedPageIsBlank(analysis.imageData);
 }
 
-function applyInkDecision(plan: PagePlan, imageData: ImageData, pageBox: PagePlan['pageBox']): PagePlan {
-  const decision = refineCropsWithInk(plan.cropBoxes, imageData, pageBox, plan.layoutId);
-  const sameCrops = decision.crops.length === plan.cropBoxes.length
+async function rasterPlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<PagePlan> {
+  const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, ANALYSIS_TARGET_WIDTH);
+  const suggestion = await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox);
+  try {
+    await pdf.pdfJsDocument.cleanup?.();
+  } catch {
+    // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
+  }
+  return createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata);
+}
+
+async function readPageMarks(page: { getOperatorList?: () => Promise<{ fnArray: ArrayLike<number>; argsArray: unknown[] }>; getTextContent?: () => Promise<{ items: unknown[] }> }): Promise<PageMarks> {
+  let texts: PageMarks['texts'] = [];
+  let textKnown = false;
+  try {
+    const content = await page.getTextContent?.();
+    if (content) {
+      textKnown = true;
+      texts = textBoxes(content.items);
+    }
+  } catch {
+    textKnown = false;
+  }
+  let images: PageMarks['images'] = [];
+  let drawings: PageMarks['drawings'] = [];
+  try {
+    if (page.getOperatorList) {
+      const list = await page.getOperatorList();
+      const paint = readVectorPaint(list.fnArray, list.argsArray);
+      images = paint.rects.filter((rect) => rect.source === 'image' || rect.source === 'form');
+      drawings = paint.rects.filter((rect) => rect.source !== 'image' && rect.source !== 'form');
+    }
+  } catch {
+    images = [];
+    drawings = [];
+  }
+  return { texts, images, drawings, textKnown };
+}
+
+function textBoxes(items: unknown[]): PageMarks['texts'] {
+  const boxes: PageMarks['texts'] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || !('str' in item)) continue;
+    const text = item as { str?: string; width?: number; height?: number; transform?: number[] };
+    if (!text.str?.trim() || !text.transform || text.transform.length < 6) continue;
+    const height = text.height ?? (Math.hypot(text.transform[2] ?? 0, text.transform[3] ?? 0) || 8);
+    boxes.push({
+      x: text.transform[4] ?? 0,
+      y: text.transform[5] ?? 0,
+      width: Math.max(1, text.width ?? 4),
+      height: Math.max(1, height),
+    });
+  }
+  return boxes;
+}
+
+function applyContentDecision(plan: PagePlan, marks: PageMarks, pageBox: PagePlan['pageBox']): PagePlan {
+  const decision = reconcilePageContent(plan.cropBoxes, marks, pageBox, plan.layoutId);
+  const planNeedsReview = plan.reviewState === 'review-needed';
+  const onlyCrop = decision.crops.length === 1 ? decision.crops[0] : undefined;
+  const fullPage = !!onlyCrop && (onlyCrop.width * onlyCrop.height) / Math.max(1, pageBox.width * pageBox.height) > 0.85;
+  const clearsReview = !decision.review && (fullPage || (plan.layoutId === 'one-up' && plan.cropBoxes.length <= 1));
+  const review = decision.review || (planNeedsReview && !clearsReview);
+  const same = decision.layoutId === plan.layoutId
+    && review === planNeedsReview
+    && decision.crops.length === plan.cropBoxes.length
     && decision.crops.every((crop, index) => {
       const current = plan.cropBoxes[index]!;
       return Math.abs(crop.x - current.x) < 0.5 && Math.abs(crop.y - current.y) < 0.5
         && Math.abs(crop.width - current.width) < 0.5 && Math.abs(crop.height - current.height) < 0.5;
     });
-  if (sameCrops && decision.review === (plan.reviewState === 'review-needed') && decision.layoutId === plan.layoutId) return plan;
-  const review = decision.review;
+  if (same) return plan;
   return createDetectedPagePlan(plan.pageIndex, pageBox, {
     layoutId: decision.layoutId,
     confidence: review ? 'review-needed' : 'high',
@@ -419,14 +491,7 @@ function applyInkDecision(plan: PagePlan, imageData: ImageData, pageBox: PagePla
     source: 'projection-profile',
     visualCropRects: decision.crops.map((crop, index) => {
       const visual = pdfBoxToVisualRect(crop, pageBox);
-      return {
-        ...visual,
-        order: index + 1,
-        label: String(index + 1),
-        row: 0,
-        column: index,
-        analysisRect: visual,
-      };
+      return { ...visual, order: index + 1, label: String(index + 1), row: 0, column: index, analysisRect: visual };
     }),
   });
 }

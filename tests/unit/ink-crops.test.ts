@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { refineCropsWithInk } from '../../src/pdf/ink-crops';
+import { refineCropsWithInk, renderedPageIsBlank } from '../../src/pdf/ink-crops';
 import type { PageBox, PdfBox } from '../../src/types';
 
 const PAGE: PageBox = { x: 0, y: 0, width: 200, height: 120 };
 
 describe('ink-based crop refinement', () => {
+  it('treats a finished render as blank only under 0.5% non-white', () => {
+    expect(renderedPageIsBlank(paint([]))).toBe(true);
+    expect(renderedPageIsBlank(paint([{ x: 0, y: 0, width: 20, height: 20 }]))).toBe(false);
+  });
+
   it('drops a blank cell from a 2x2 and sends the short grid to review', () => {
     const cells = grid(2, 2);
     const image = paint([0, 1, 3].map((index) => cells[index]!));
