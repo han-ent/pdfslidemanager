@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reconcilePageContent, refineAgainstDocumentGrid, type PageMarks, type TextMark } from '../../src/pdf/cell-content';
+import { measureGridPage, reconcilePageContent, refineAgainstDocumentGrid, type PageMarks, type TextMark } from '../../src/pdf/cell-content';
 import type { LayoutPresetId, PageBox, PdfBox } from '../../src/types';
 
 const PAGE: PageBox = { x: 0, y: 0, width: 728.5, height: 532.9 };
@@ -127,26 +127,63 @@ describe('whole-document grid refinement', () => {
         { x: 450, y: 280, width: 40, height: 12, text: 'right' },
       ],
     }), 'two-up-horizontal');
-    const crossed = page([full()], mark({
-      images: [full()],
-      texts: [
-        ...cells.map((cell, index) => title(cell, `s${index}`)),
-        {
-          x: 36,
-          y: cells[0]!.y + cells[0]!.height / 2 - 8,
-          width: 660,
-          height: 16,
-          text: '한 줄이 두 칸을 지난다',
-        },
-      ],
+    const unsure = page([full()], mark({
+      texts: [{ x: 300, y: 250, width: 24, height: 9, text: '?' }],
     }), 'one-up');
-    const decided = decide([gridPage(cells), gridPage(cells), pair, crossed]);
+    const decided = decide([gridPage(cells), gridPage(cells), pair, unsure]);
     expect(decided[2]!.crops).toHaveLength(1);
     expect(decided[2]!.crops[0]!.width).toBe(PAGE.width);
     expect(decided[2]!.review).toBe(true);
     expect(decided[3]!.crops).toHaveLength(1);
     expect(decided[3]!.crops[0]!.width).toBe(PAGE.width);
     expect(decided[3]!.review).toBe(true);
+  });
+
+  it('keeps a title slide, a picture, and a full-bleed page as one unflagged slide inside a 2x2 document', () => {
+    const cells = cardSlots();
+    const titleSlide = page([full()], mark({
+      texts: [
+        { x: 70, y: 300, width: 560, height: 32, text: '강의 제목' },
+        title(cells[0]!, '왼쪽'),
+        title(cells[1]!, '오른쪽'),
+        title(cells[2]!, '아래'),
+        title(cells[3]!, '끝'),
+      ],
+    }), 'one-up');
+    const picture = page([full()], mark({
+      images: [{ x: 48, y: 40, width: 640, height: 450 }],
+    }), 'one-up');
+    const bleed = page([full()], mark({
+      images: [full()],
+      texts: cells.map((cell, index) => ({ x: cell.x + 12, y: cell.y + 6, width: 40, height: 10, text: `cap ${index}` })),
+    }), 'one-up');
+    const decided = decide([gridPage(cells), gridPage(cells), titleSlide, picture, bleed]);
+    for (const result of decided.slice(2)) {
+      expect(result.review).toBe(false);
+      expect(result.crops).toHaveLength(1);
+      expect(result.crops[0]!.width).toBe(PAGE.width);
+    }
+  });
+
+  it('crops one top-left slide when a page fill and handout marks surround it', () => {
+    const cells = cardSlots();
+    const lone = page([full()], mark({
+      drawings: [full()],
+      texts: [
+        title(cells[0]!, '한 장'),
+        { x: 30, y: 14, width: 180, height: 11, text: '바닥글이 길다' },
+        { x: cells[3]!.x + 8, y: cells[3]!.y + 4, width: 36, height: 10, text: 'p. 137' },
+      ],
+    }), 'one-up');
+    const measured = measureGridPage(lone.marks, cells, PAGE);
+    expect(measured.decision).toBe('lone-cell');
+    expect(measured.loneCell).toBe(0);
+    expect(measured.cells.map((cell) => cell.substantialTexts)).toEqual([1, 0, 0, 0]);
+    expect(measured.dump).toContain('cell 0: texts=1');
+    const decided = decide([gridPage(cells), gridPage(cells), lone]);
+    expect(decided[2]!.review).toBe(false);
+    expect(decided[2]!.crops).toHaveLength(1);
+    expect(iou(decided[2]!.crops[0]!, cells[0]!)).toBeGreaterThan(0.85);
   });
 });
 
