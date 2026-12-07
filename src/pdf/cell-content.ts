@@ -33,7 +33,8 @@ export function reconcilePageContent(
   layoutId: LayoutPresetId,
 ): ContentDecision {
   const page = { x: pageBox.x, y: pageBox.y, width: pageBox.width, height: pageBox.height };
-  if (pageIsFullBleed(marks, pageBox)) {
+  // A page-sized picture behind a real grid must not erase that grid.
+  if (pageIsFullBleed(marks, pageBox) && crops.length < 3 && (crops.length <= 1 || (crops[0] && crops[1] && pairIsOdd(crops[0], crops[1])))) {
     return { crops: [page], layoutId: 'one-up', review: false, reason: 'This page is one slide.' };
   }
   const split = splitWidePair(crops, marks, pageBox);
@@ -117,8 +118,7 @@ export function textBelongsToCell(text: TextMark, cell: PdfBox, page: PageBox): 
 }
 
 function cellIsBlank(cell: PdfBox, marks: PageMarks, page: PageBox): boolean {
-  if (marks.texts.some((text) => textBelongsToCell(text, cell, page))) return false;
-  if (marks.texts.some((text) => !isPageNumber(text) && centerInside(text, cell))) return false;
+  if (marks.texts.some((text) => slideTextInCell(text, cell, page))) return false;
   if (marks.images.some((image) => !isPageBackground(image, page) && overlapArea(image, cell) > 20)) return false;
   if (marks.drawings.some((drawing) => !isOwnFrame(drawing, cell) && !isPageBackground(drawing, page) && interiorOverlap(drawing, cell))) return false;
   if (!marks.textKnown) return false;
@@ -127,6 +127,12 @@ function cellIsBlank(cell: PdfBox, marks: PageMarks, page: PageBox): boolean {
 
 function bodyText(marks: PageMarks, page: PageBox): TextMark[] {
   return marks.texts.filter((text) => !isPageChrome(text, page));
+}
+
+/** Any slide word whose center sits in the cell, including text near the card edge. */
+export function slideTextInCell(text: TextMark, cell: PdfBox, page: PageBox): boolean {
+  if (isPageChrome(text, page)) return false;
+  return centerInside(text, cell);
 }
 
 function isPageNumber(text: TextMark): boolean {
@@ -174,7 +180,10 @@ function splitWidePair(crops: readonly PdfBox[], marks: PageMarks, page: PageBox
 }
 
 function splitWideCrop(crop: PdfBox, marks: PageMarks, page: PageBox): [PdfBox, PdfBox] | undefined {
-  const items = bodyText(marks, page).concat(marks.images).filter((item) => centerInside(item, crop));
+  const cards = innerCards(crop, marks, page);
+  const fromCards = groupsToPair(crop, cards);
+  if (fromCards) return fromCards;
+  const items = bodyText(marks, page).concat(marks.images).filter((item) => centerInside(item, crop) && !isPageBackground(item, page));
   const centers = items.map((item) => item.x + item.width / 2).sort((a, b) => a - b);
   if (centers.length < 2) return undefined;
   let gapAt = -1;
@@ -195,6 +204,41 @@ function splitWideCrop(crop: PdfBox, marks: PageMarks, page: PageBox): [PdfBox, 
   const leftBox = { x: crop.x, y: crop.y, width: Math.max(1, mid - gutter / 2 - crop.x), height: crop.height };
   const rightBox = { x: mid + gutter / 2, y: crop.y, width: Math.max(1, crop.x + crop.width - (mid + gutter / 2)), height: crop.height };
   return [leftBox, rightBox];
+}
+
+function innerCards(crop: PdfBox, marks: PageMarks, page: PageBox): PdfBox[] {
+  return marks.drawings.concat(marks.images).filter((box) => {
+    if (isPageBackground(box, page)) return false;
+    if (box.width * box.height > crop.width * crop.height * 0.8) return false;
+    if (!centerInside(box, crop)) return false;
+    const aspect = box.width / Math.max(1, box.height);
+    return box.width > 80 && box.height > 60 && aspect > 0.8 && aspect < 2.6;
+  });
+}
+
+function groupsToPair(crop: PdfBox, boxes: readonly PdfBox[]): [PdfBox, PdfBox] | undefined {
+  if (boxes.length < 2) return undefined;
+  const ordered = [...boxes].sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2));
+  let gapAt = -1;
+  let gap = 0;
+  for (let index = 1; index < ordered.length; index += 1) {
+    const size = (ordered[index]!.x + ordered[index]!.width / 2) - (ordered[index - 1]!.x + ordered[index - 1]!.width / 2);
+    if (size > gap) {
+      gap = size;
+      gapAt = index;
+    }
+  }
+  if (gap < 24 || gapAt <= 0) return undefined;
+  const left = ordered.slice(0, gapAt);
+  const right = ordered.slice(gapAt);
+  if (left.length === 0 || right.length === 0) return undefined;
+  const leftEdge = Math.max(...left.map((box) => box.x + box.width));
+  const rightEdge = Math.min(...right.map((box) => box.x));
+  const mid = rightEdge > leftEdge ? (leftEdge + rightEdge) / 2 : (left[left.length - 1]!.x + left[left.length - 1]!.width / 2 + right[0]!.x + right[0]!.width / 2) / 2;
+  return [
+    { x: crop.x, y: crop.y, width: Math.max(1, mid - 4 - crop.x), height: crop.height },
+    { x: mid + 4, y: crop.y, width: Math.max(1, crop.x + crop.width - (mid + 4)), height: crop.height },
+  ];
 }
 
 function isPageBackground(drawing: PdfBox, page: PageBox): boolean {
@@ -329,7 +373,8 @@ export interface DocumentPage {
 export function refineAgainstDocumentGrid(pages: readonly DocumentPage[]): ContentDecision[] {
   const template = gridTemplate(pages);
   return pages.map((page) => {
-    if (page.review || !template) {
+    // A page that already has its own grid is never rewritten into one slide.
+    if (page.crops.length >= 3 || page.review || !template) {
       return { crops: [...page.crops], layoutId: page.layoutId, review: page.review, reason: page.reason };
     }
     const cells = template.map((ratio) => ({
@@ -345,8 +390,11 @@ export function refineAgainstDocumentGrid(pages: readonly DocumentPage[]): Conte
       const bestCount = counts[best] ?? 0;
       const others = counts.reduce((sum, count, index) => (index === best ? sum : sum + count), 0);
       const only = cells[best];
-      const outside = only ? body.filter((text) => !textBelongsToCell(text, only, page.pageBox)) : body;
-      if (only && bestCount >= 1 && outside.length === 0 && bestCount > others && !contentSpreadsAcrossPage(page.marks, page.pageBox)) {
+      const share = body.length > 0 ? bestCount / body.length : 0;
+      const spanX = body.length === 0 ? 0 : Math.max(...body.map((text) => text.x + text.width)) - Math.min(...body.map((text) => text.x));
+      const spanY = body.length === 0 ? 0 : Math.max(...body.map((text) => text.y + text.height)) - Math.min(...body.map((text) => text.y));
+      const textIsLocal = spanX < page.pageBox.width * 0.55 && spanY < page.pageBox.height * 0.55;
+      if (only && bestCount >= 1 && share >= 0.7 && others === 0 && textIsLocal && passesSlideBox(only, page.pageBox)) {
         return { crops: [only], layoutId: 'one-up', review: false, reason: 'One slide card on this page, cropped to that card.' };
       }
     }

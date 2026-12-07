@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import { reconcilePageContent, refineAgainstDocumentGrid, type PageMarks, type TextMark } from '../../src/pdf/cell-content';
+import type { LayoutPresetId, PageBox, PdfBox } from '../../src/types';
+
+const PAGE: PageBox = { x: 0, y: 0, width: 728.5, height: 532.9 };
+
+describe('whole-document grid refinement', () => {
+  it('keeps every page class across a 20-page document, including grids behind a page-sized image', () => {
+    const cells = cardSlots();
+    const wide = [
+      { x: 28, y: 280, width: 670, height: 210 },
+      { x: 28, y: 36, width: 670, height: 210 },
+    ];
+    const odd = [
+      { x: 40, y: 300, width: 280, height: 170 },
+      { x: 220, y: 70, width: 300, height: 180 },
+    ];
+    const tight = [
+      { x: cells[0]!.x, y: cells[0]!.y, width: cells[0]!.width + 5, height: cells[0]!.height },
+      { x: cells[1]!.x - 5, y: cells[1]!.y, width: cells[1]!.width, height: cells[1]!.height },
+    ];
+    const kinds = [
+      'grid-image', 'grid', 'grid-image-edge', 'three', 'plain-image',
+      'plain', 'wide', 'lone', 'odd-image', 'tight',
+      'grid-image', 'grid', 'three', 'plain', 'grid-image',
+      'tight', 'wide', 'lone', 'grid-image', 'plain',
+    ] as const;
+    const pages = kinds.map((kind) => fixture(kind, cells, wide, odd, tight));
+    const decided = decide(pages);
+    const counts = decided.map((page) => page.crops.length);
+    const expected = [4, 4, 4, 3, 1, 1, 4, 1, 1, 2, 4, 4, 3, 1, 4, 2, 4, 1, 4, 1];
+
+    expect(counts).toEqual(expected);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(expected.reduce((sum, count) => sum + count, 0));
+    decided.forEach((page, index) => {
+      const kind = kinds[index];
+      if (kind === 'grid' || kind === 'grid-image' || kind === 'grid-image-edge' || kind === 'wide') {
+        expect(page.review, kind).toBe(false);
+        expect(page.crops, kind).toHaveLength(4);
+      }
+      if (kind === 'lone') {
+        expect(page.review).toBe(false);
+        expect(page.crops[0]!.width).toBeLessThan(PAGE.width * 0.6);
+      }
+      if (kind === 'plain' || kind === 'plain-image' || kind === 'odd-image') {
+        expect(page.review).toBe(false);
+        expect(page.crops[0]!.width).toBe(PAGE.width);
+      }
+      if (kind === 'tight') {
+        expect(page.review).toBe(false);
+        expect(page.crops).toHaveLength(2);
+      }
+    });
+  });
+});
+
+function decide(pages: ReturnType<typeof fixture>[]) {
+  const first = pages.map((entry) => reconcilePageContent(entry.crops, entry.marks, PAGE, entry.layoutId));
+  return refineAgainstDocumentGrid(first.map((decision, index) => ({
+    crops: decision.crops,
+    pageBox: PAGE,
+    marks: pages[index]!.marks,
+    layoutId: decision.layoutId,
+    review: decision.review,
+    reason: decision.reason,
+  })));
+}
+
+function fixture(
+  kind: 'grid' | 'grid-image' | 'grid-image-edge' | 'three' | 'plain' | 'plain-image' | 'wide' | 'lone' | 'odd-image' | 'tight',
+  cells: PdfBox[],
+  wide: PdfBox[],
+  odd: PdfBox[],
+  tight: PdfBox[],
+) {
+  const texts = cells.map((cell, index) => title(cell, `s${index}`));
+  if (kind === 'grid') return page(cells, mark({ texts }), 'two-by-two');
+  if (kind === 'grid-image') return page(cells, mark({ texts, images: [full()] }), 'two-by-two');
+  if (kind === 'grid-image-edge') {
+    return page(cells, mark({
+      texts: [
+        texts[0]!,
+        texts[1]!,
+        { x: cells[2]!.x + 16, y: cells[2]!.y + 1, width: 64, height: 10, text: 'bottom left' },
+        texts[3]!,
+      ],
+      images: [full()],
+    }), 'two-by-two');
+  }
+  if (kind === 'three') {
+    return page(cells, mark({
+      texts: [texts[0]!, texts[1]!, texts[3]!, { x: cells[2]!.x + 8, y: cells[2]!.y + 4, width: 14, height: 9, text: '74' }],
+      drawings: cells.map((cell) => ({ ...cell })),
+    }), 'two-by-two');
+  }
+  if (kind === 'plain') {
+    return page([full()], mark({
+      texts: [title(cells[0]!, '제목'), title(cells[1]!, '오른쪽'), title(cells[2]!, '아래'), { x: 80, y: 250, width: 460, height: 16, text: 'across' }],
+    }), 'one-up');
+  }
+  if (kind === 'plain-image') return page([full()], mark({ texts: [title(cells[0]!, '제목'), title(cells[3]!, '끝')], images: [full()] }), 'one-up');
+  if (kind === 'wide') {
+    return page(wide, mark({
+      texts: [
+        { x: 70, y: 360, width: 40, height: 12, text: 'a' },
+        { x: 430, y: 360, width: 40, height: 12, text: 'b' },
+        { x: 70, y: 110, width: 40, height: 12, text: 'c' },
+        { x: 430, y: 110, width: 40, height: 12, text: 'd' },
+      ],
+      drawings: cells.map((cell) => ({ ...cell })),
+    }), 'two-up-vertical');
+  }
+  if (kind === 'lone') return page([full()], mark({ texts: [title(cells[0]!, '한 장'), { x: 690, y: 4, width: 16, height: 10, text: '137' }] }), 'one-up');
+  if (kind === 'odd-image') return page(odd, mark({ images: [full()], drawings: odd.map((box) => ({ ...box })) }), 'two-up-horizontal');
+  return page(tight, mark({ texts: [title(cells[0]!, 'left'), title(cells[1]!, 'Tacrine')] }), 'two-up-horizontal');
+}
+
+function page(crops: PdfBox[], marks: PageMarks, layoutId: LayoutPresetId) {
+  return { crops, marks, layoutId };
+}
+
+function mark(partial: Partial<PageMarks>): PageMarks {
+  return { texts: [], images: [], drawings: [], textKnown: true, ...partial };
+}
+
+function title(cell: PdfBox, text: string): TextMark {
+  return { x: cell.x + 24, y: cell.y + 48, width: 72, height: 14, text };
+}
+
+function full(): PdfBox {
+  return { x: 0, y: 0, width: PAGE.width, height: PAGE.height };
+}
+
+function cardSlots(): PdfBox[] {
+  const margin = 28;
+  const gutter = 18;
+  const bottom = 36;
+  const top = PAGE.height - margin;
+  const cellW = (PAGE.width - margin * 2 - gutter) / 2;
+  const cellH = (top - bottom - gutter) / 2;
+  const slots: PdfBox[] = [];
+  for (let row = 0; row < 2; row += 1) {
+    for (let column = 0; column < 2; column += 1) {
+      slots.push({
+        x: margin + column * (cellW + gutter),
+        y: bottom + (1 - row) * (cellH + gutter),
+        width: cellW,
+        height: cellH,
+      });
+    }
+  }
+  return slots;
+}

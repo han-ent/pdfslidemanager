@@ -1,6 +1,6 @@
 import { OPS } from 'pdfjs-dist';
 import type { PageBox, PdfBox } from '../types';
-import { passesSlideBox, textBelongsToCell, type TextMark } from './cell-content';
+import { passesSlideBox, slideTextInCell, type TextMark } from './cell-content';
 import { pdfBoxToVisualRect } from './grid';
 import type { PdfJsPageLike } from './load';
 
@@ -408,7 +408,7 @@ function dropBlankCells(
 }
 
 function boxContainsText(box: PdfBox, texts: readonly TextMark[], pageBox: PageBox): boolean {
-  return texts.some((text) => textBelongsToCell(text, box, pageBox));
+  return texts.some((text) => slideTextInCell(text, box, pageBox));
 }
 
 /** When three cells of a 2×2 are present, fill the fourth if that slot has any real content. */
