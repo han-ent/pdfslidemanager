@@ -5,6 +5,7 @@ import { applyCropBoxOverride, applyCropTemplateToPageRange, applyLayoutToPageRa
 import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, suggestVectorLayout, type LayoutSuggestion } from './pdf/layout-detect';
 import { readPdfFile, type LoadedPdf } from './pdf/load';
 import { omitBlankManualCells } from './pdf/card-grid';
+import { refineCropsWithInk } from './pdf/ink-crops';
 import { detectVectorGridOnPage, type VectorGridDetection } from './pdf/vector-grid';
 import { ANALYSIS_TARGET_WIDTH, renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
 import { readSavedLayouts, writeSavedLayouts } from './state/saved-layout-storage';
@@ -360,17 +361,28 @@ async function buildInitialPagePlans(pdf: LoadedPdf, sourceFileName: string): Pr
 async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<PagePlan> {
   try {
     const vectorSuggestion = await suggestVectorLayout(pdf.pdfJsDocument, index + 1, pageBox);
-    if (vectorSuggestion) {
-      return createDetectedPlanFromSuggestion(index, pageBox, vectorSuggestion, 'projection-profile');
-    }
-    const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, ANALYSIS_TARGET_WIDTH);
-    const suggestion = await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox);
+    const vectorPlan = vectorSuggestion
+      ? createDetectedPlanFromSuggestion(index, pageBox, vectorSuggestion, 'projection-profile')
+      : undefined;
+    if (vectorPlan && !needsInkCheck(vectorPlan, pageBox)) return vectorPlan;
+    const analysis = await renderPdfPageForAnalysisWithMetadata(
+      pdf.pdfJsDocument,
+      index + 1,
+      vectorPlan ? 480 : ANALYSIS_TARGET_WIDTH,
+    );
+    const base = vectorPlan ?? createDetectedPlanFromSuggestion(
+      index,
+      pageBox,
+      await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox),
+      'projection-profile',
+      analysis.metadata,
+    );
     try {
       await pdf.pdfJsDocument.cleanup?.();
     } catch {
       // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
     }
-    return createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata);
+    return applyInkDecision(base, analysis.imageData, pageBox);
   } catch {
     const suggestion = suggestLayoutFromPageBox(pageBox);
     return createDetectedPlanFromSuggestion(index, pageBox, {
@@ -380,6 +392,43 @@ async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan[
       reason: ko.analysisFailed(suggestion.reason),
     }, 'analysis-failed');
   }
+}
+
+function needsInkCheck(plan: PagePlan, pageBox: PagePlan['pageBox']): boolean {
+  if (plan.cropBoxes.length !== 1) return true;
+  const crop = plan.cropBoxes[0]!;
+  return (crop.width * crop.height) / Math.max(1, pageBox.width * pageBox.height) > 0.72;
+}
+
+function applyInkDecision(plan: PagePlan, imageData: ImageData, pageBox: PagePlan['pageBox']): PagePlan {
+  const decision = refineCropsWithInk(plan.cropBoxes, imageData, pageBox, plan.layoutId);
+  const sameCrops = decision.crops.length === plan.cropBoxes.length
+    && decision.crops.every((crop, index) => {
+      const current = plan.cropBoxes[index]!;
+      return Math.abs(crop.x - current.x) < 0.5 && Math.abs(crop.y - current.y) < 0.5
+        && Math.abs(crop.width - current.width) < 0.5 && Math.abs(crop.height - current.height) < 0.5;
+    });
+  if (sameCrops && decision.review === (plan.reviewState === 'review-needed') && decision.layoutId === plan.layoutId) return plan;
+  const review = decision.review;
+  return createDetectedPagePlan(plan.pageIndex, pageBox, {
+    layoutId: decision.layoutId,
+    confidence: review ? 'review-needed' : 'high',
+    reviewState: review ? 'review-needed' : 'ready',
+    reason: decision.reason || plan.reason,
+    score: review ? 0.5 : 0.9,
+    source: 'projection-profile',
+    visualCropRects: decision.crops.map((crop, index) => {
+      const visual = pdfBoxToVisualRect(crop, pageBox);
+      return {
+        ...visual,
+        order: index + 1,
+        label: String(index + 1),
+        row: 0,
+        column: index,
+        analysisRect: visual,
+      };
+    }),
+  });
 }
 
 function pendingAnalysisPlan(index: number, pageBox: PagePlan['pageBox'], total: number): PagePlan {
