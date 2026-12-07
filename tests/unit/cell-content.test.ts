@@ -47,10 +47,9 @@ describe('content-based cells', () => {
       ],
     });
     const decision = reconcilePageContent(wide, marks, PAGE, 'two-up-vertical');
-    expect(decision.layoutId).toBe('one-up');
-    expect(decision.review).toBe(true);
-    expect(decision.crops).toHaveLength(1);
-    expect(decision.crops[0]!.width).toBe(PAGE.width);
+    expect(decision.layoutId).toBe('two-by-two');
+    expect(decision.review).toBe(false);
+    expect(decision.crops).toHaveLength(4);
   });
 
   it('turns an overlapping odd pair into one flagged page', () => {

@@ -75,8 +75,8 @@ describe('verified page classes stay fixed together', () => {
     expect(iou(decided[4]!.crops[0]!, cells[0]!)).toBeGreaterThan(0.85);
     expect(decided[5]).toMatchObject({ review: false, layoutId: 'one-up' });
     expect(decided[5]!.crops[0]!.width).toBe(PAGE.width);
-    expect(decided[6]).toMatchObject({ review: true, layoutId: 'one-up' });
-    expect(decided[6]!.crops).toHaveLength(1);
+    expect(decided[6]).toMatchObject({ review: false, layoutId: 'two-by-two' });
+    expect(decided[6]!.crops).toHaveLength(4);
     expect(decided[7]).toMatchObject({ review: true, layoutId: 'one-up' });
     expect(decided[7]!.crops).toHaveLength(1);
     expect(decided[7]!.crops[0]!.width).toBe(PAGE.width);
@@ -107,8 +107,15 @@ describe('verified page classes stay fixed together', () => {
       { x: 40, y: 300, width: 280, height: 170, filled: true, stroked: true },
       { x: 220, y: 70, width: 300, height: 180, filled: true, stroked: true },
     ], PAGE, true);
-    expect(posters?.crops).toHaveLength(1);
-    expect(posters?.review).toBe(true);
+    const posterDecision = reconcilePageContent(posters?.crops ?? [], marks({
+      images: [fullPage()],
+      drawings: [
+        { x: 40, y: 300, width: 280, height: 170 },
+        { x: 220, y: 70, width: 300, height: 180 },
+      ],
+    }), PAGE, 'two-up-horizontal');
+    expect(posterDecision.crops).toHaveLength(1);
+    expect(posterDecision.crops[0]!.width).toBe(PAGE.width);
     const cover = detectVectorGrid([
       { x: 80, y: 360, width: 520, height: 40, filled: true, stroked: false },
     ], PAGE, true);
@@ -135,6 +142,46 @@ describe('verified page classes stay fixed together', () => {
       Math.round(cells[2]!.x),
       Math.round(cells[3]!.x),
     ]);
+  });
+
+  it('keeps a bottom-left content cell, a tight pair, and a full-bleed picture', () => {
+    const cells = cardSlots(2, 2);
+    const bottomLeft = cells[2]!;
+    const lowText = reconcilePageContent(cells, marks({
+      texts: [
+        title(cells[0]!, 'top left'),
+        title(cells[1]!, 'top right'),
+        { x: bottomLeft.x + 20, y: bottomLeft.y + 2, width: 70, height: 11, text: 'bottom left' },
+        title(cells[3]!, 'bottom right'),
+      ],
+    }), PAGE, 'two-by-two');
+    expect(lowText.review).toBe(false);
+    expect(lowText.crops).toHaveLength(4);
+
+    const picture = reconcilePageContent(cells, marks({
+      texts: [title(cells[0]!, 'a'), title(cells[1]!, 'b'), title(cells[3]!, 'd')],
+      images: [{ ...bottomLeft }],
+    }), PAGE, 'two-by-two');
+    expect(picture.crops).toHaveLength(4);
+    expect(picture.crops.some((crop) => iou(crop, bottomLeft) > 0.85)).toBe(true);
+
+    const tight = reconcilePageContent([
+      { x: cells[0]!.x, y: cells[0]!.y, width: cells[0]!.width + 5, height: cells[0]!.height },
+      { x: cells[1]!.x - 5, y: cells[1]!.y, width: cells[1]!.width, height: cells[1]!.height },
+    ], marks({ texts: [title(cells[0]!, 'left'), title(cells[1]!, 'Tacrine')] }), PAGE, 'two-up-horizontal');
+    expect(tight.review).toBe(false);
+    expect(tight.crops).toHaveLength(2);
+
+    const bleed = reconcilePageContent([
+      { x: 180, y: 160, width: 280, height: 180 },
+    ], marks({
+      images: [fullPage()],
+      drawings: [{ x: 180, y: 160, width: 280, height: 180 }],
+      texts: [title(cells[0]!, 'only a corner')],
+    }), PAGE, 'one-up');
+    expect(bleed.review).toBe(false);
+    expect(bleed.crops).toHaveLength(1);
+    expect(bleed.crops[0]!.width).toBe(PAGE.width);
   });
 });
 

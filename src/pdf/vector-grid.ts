@@ -1,6 +1,6 @@
 import { OPS } from 'pdfjs-dist';
 import type { PageBox, PdfBox } from '../types';
-import { pairIsOdd, passesSlideBox, textBelongsToCell, type TextMark } from './cell-content';
+import { passesSlideBox, textBelongsToCell, type TextMark } from './cell-content';
 import { pdfBoxToVisualRect } from './grid';
 import type { PdfJsPageLike } from './load';
 
@@ -359,18 +359,6 @@ function arrangeCards(
     }
   }
   if (occupied.length < 2) return undefined;
-  const first = occupied[0];
-  const second = occupied[1];
-  if (occupied.length === 2 && first && second && pairIsOdd(first, second)) {
-    return {
-      kind: 'untouched',
-      columns: 1,
-      rows: 1,
-      review: true,
-      crops: [{ x: pageBox.x, y: pageBox.y, width: pageBox.width, height: pageBox.height, row: 0, column: 0 }],
-      reason: 'These crops overlap or are not a slide pair, so this page stays one slide and needs review.',
-    };
-  }
   const kept = dropBlankCells(occupied, allRects, texts, pageBox);
   const completed = inferMissingCell(kept, rows.length, allRects, texts, pageBox);
   const padded = separateOverlaps(padWithinGaps(completed, pageBox));
