@@ -70,9 +70,109 @@ describe('whole-document grid refinement', () => {
       }
     });
   });
+
+  it('crops a lone first cell when the empty area only has a footer, a header, a page label, and hairlines', () => {
+    const cells = cardSlots();
+    const lone = page([full()], mark({
+      texts: [
+        title(cells[0]!, '한 장'),
+        { x: 36, y: 8, width: 210, height: 11, text: '강의 바닥글' },
+        { x: 640, y: 6, width: 52, height: 10, text: 'p. 84' },
+        { x: 40, y: PAGE.height - 20, width: 160, height: 11, text: '머리글' },
+        { x: cells[2]!.x + 12, y: cells[2]!.y + 6, width: 28, height: 9, text: '각주' },
+      ],
+      drawings: [
+        { x: 20, y: 18, width: 680, height: 1.2 },
+        { x: 22, y: 16, width: 1.4, height: 490 },
+        { x: cells[3]!.x + 10, y: cells[3]!.y + 8, width: cells[3]!.width - 20, height: 1.5 },
+      ],
+    }), 'one-up');
+    const decided = decide([gridPage(cells), gridPage(cells), lone]);
+    const result = decided[2]!;
+    expect(result.review).toBe(false);
+    expect(result.crops).toHaveLength(1);
+    expect(result.crops[0]!.width).not.toBe(PAGE.width);
+    expect(iou(result.crops[0]!, cells[0]!)).toBeGreaterThan(0.85);
+  });
+
+  it('uses the document grid when a tight offset 4-up collapses into one picture', () => {
+    const cells = cardSlots();
+    const tight = cells.map((cell, index) => tightOffsetBox(cell, index % 2 === 0 ? 1 : -1));
+    expect(overlapRatio(tight[0]!, tight[1]!)).toBeGreaterThan(0.6);
+    expect(overlapRatio(tight[2]!, tight[3]!)).toBeGreaterThan(0.6);
+    const collapsed = page([full()], mark({
+      images: [full()],
+      texts: cells.map((cell, index) => title(cell, `s${index}`)),
+      drawings: tight,
+    }), 'one-up');
+    const decided = decide([gridPage(cells), gridPage(cells), collapsed]);
+    const result = decided[2]!;
+    expect(result.review).toBe(false);
+    expect(result.layoutId).toBe('two-by-two');
+    expect(result.crops).toHaveLength(4);
+    cells.forEach((cell, index) => {
+      expect(iou(result.crops[index]!, cell), `cell ${index}`).toBeGreaterThan(0.9);
+    });
+  });
+
+  it('flags a downgrade from a multi-cell layout or the document grid to a whole page', () => {
+    const cells = cardSlots();
+    const pair = page([
+      { x: 60, y: 230, width: 240, height: 130 },
+      { x: 430, y: 230, width: 240, height: 130 },
+    ], mark({
+      images: [full()],
+      texts: [
+        { x: 80, y: 280, width: 40, height: 12, text: 'left' },
+        { x: 450, y: 280, width: 40, height: 12, text: 'right' },
+      ],
+    }), 'two-up-horizontal');
+    const crossed = page([full()], mark({
+      images: [full()],
+      texts: [
+        ...cells.map((cell, index) => title(cell, `s${index}`)),
+        {
+          x: 36,
+          y: cells[0]!.y + cells[0]!.height / 2 - 8,
+          width: 660,
+          height: 16,
+          text: '한 줄이 두 칸을 지난다',
+        },
+      ],
+    }), 'one-up');
+    const decided = decide([gridPage(cells), gridPage(cells), pair, crossed]);
+    expect(decided[2]!.crops).toHaveLength(1);
+    expect(decided[2]!.crops[0]!.width).toBe(PAGE.width);
+    expect(decided[2]!.review).toBe(true);
+    expect(decided[3]!.crops).toHaveLength(1);
+    expect(decided[3]!.crops[0]!.width).toBe(PAGE.width);
+    expect(decided[3]!.review).toBe(true);
+  });
 });
 
-function decide(pages: ReturnType<typeof fixture>[]) {
+function gridPage(cells: PdfBox[]) {
+  return page(cells, mark({ texts: cells.map((cell, index) => title(cell, `s${index}`)) }), 'two-by-two');
+}
+
+function tightOffsetBox(cell: PdfBox, direction: 1 | -1): PdfBox {
+  const grow = 171;
+  return {
+    x: cell.x + (direction < 0 ? -grow : 0) + 8,
+    y: cell.y - 12,
+    width: cell.width + grow,
+    height: cell.height,
+  };
+}
+
+function overlapRatio(a: PdfBox, b: PdfBox): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return 0;
+  const smaller = Math.min(a.width * a.height, b.width * b.height);
+  return smaller <= 0 ? 0 : (width * height) / smaller;
+}
+
+function decide(pages: Array<{ crops: PdfBox[]; marks: PageMarks; layoutId: LayoutPresetId }>) {
   const first = pages.map((entry) => reconcilePageContent(entry.crops, entry.marks, PAGE, entry.layoutId));
   return refineAgainstDocumentGrid(first.map((decision, index) => ({
     crops: decision.crops,

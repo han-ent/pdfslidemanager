@@ -121,7 +121,7 @@ export function textBelongsToCell(text: TextMark, cell: PdfBox, page: PageBox): 
 function cellIsBlank(cell: PdfBox, marks: PageMarks, page: PageBox): boolean {
   if (marks.texts.some((text) => slideTextInCell(text, cell, page))) return false;
   if (marks.images.some((image) => imageBelongsToCell(image, cell, page))) return false;
-  if (marks.drawings.some((drawing) => !isOwnFrame(drawing, cell) && !isPageBackground(drawing, page) && interiorOverlap(drawing, cell))) return false;
+  if (marks.drawings.some((drawing) => !isOwnFrame(drawing, cell) && !isMarginalDrawing(drawing, page) && interiorOverlap(drawing, cell))) return false;
   if (!marks.textKnown) return false;
   return true;
 }
@@ -146,14 +146,45 @@ export function slideTextInCell(text: TextMark, cell: PdfBox, page: PageBox): bo
 
 function isPageNumber(text: TextMark): boolean {
   const label = text.text?.trim() ?? '';
-  return /^\d{1,4}$/.test(label) || /^\d{1,4}\s*[/|–-]\s*\d{1,4}$/.test(label);
+  if (!label) return false;
+  if (/^\d{1,4}$/.test(label)) return true;
+  if (/^\d{1,4}\s*[/|–—-]\s*\d{1,4}$/.test(label)) return true;
+  return /^(?:p(?:age)?\.?|쪽)\s*\d{1,4}$/i.test(label);
 }
 
 function isPageChrome(text: TextMark, page: PageBox): boolean {
   if (isPageNumber(text)) return true;
+  if (isMarginalText(text, page)) return true;
   const cy = text.y + text.height / 2;
   const inOuterBand = cy < page.y + 12 || cy > page.y + page.height - 12;
   return inOuterBand && text.width > page.width * 0.5;
+}
+
+/**
+ * A running header, a footer line, or a short label in the margin.
+ * Slide words that sit on the card itself are wider than these marks.
+ */
+function isMarginalText(text: TextMark, page: PageBox): boolean {
+  const cy = text.y + text.height / 2;
+  const cx = text.x + text.width / 2;
+  const verticalBand = Math.min(32, Math.max(22, page.height * 0.06));
+  const inVerticalMargin = cy < page.y + verticalBand || cy > page.y + page.height - verticalBand;
+  if (inVerticalMargin && text.height <= 16) return true;
+  const smallReach = verticalBand + 24;
+  const smallLabel = text.height <= 12 && text.width <= 44 && text.width * text.height <= 480;
+  if (smallLabel && (cy < page.y + smallReach || cy > page.y + page.height - smallReach)) return true;
+  const sideBand = Math.min(22, page.width * 0.035);
+  const inSideMargin = cx < page.x + sideBand || cx > page.x + page.width - sideBand;
+  return inSideMargin && text.height <= 12 && text.width <= 64;
+}
+
+/** Hairlines and rules across the sheet are borders, not slide pictures. */
+function isMarginalDrawing(drawing: PdfBox, page: PageBox): boolean {
+  if (isPageBackground(drawing, page)) return true;
+  const shortSide = Math.min(drawing.width, drawing.height);
+  const longSide = Math.max(drawing.width, drawing.height);
+  if (shortSide <= 2.5) return true;
+  return shortSide <= 4 && longSide >= Math.min(page.width, page.height) * 0.4;
 }
 
 function cellSignal(cell: PdfBox, marks: PageMarks, page: PageBox): number {
@@ -417,14 +448,81 @@ export interface DocumentPage {
   reason: string;
 }
 
+function cellFilledForGrid(cell: PdfBox, marks: PageMarks, page: PageBox): boolean {
+  if (cellSignal(cell, marks, page) > 0) return true;
+  return marks.drawings.some((drawing) => drawingBelongsToCell(drawing, cell, page));
+}
+
+function drawingBelongsToCell(drawing: PdfBox, cell: PdfBox, page: PageBox): boolean {
+  if (isMarginalDrawing(drawing, page) || isOwnFrame(drawing, cell)) return false;
+  if (!centerInside(drawing, cell)) return false;
+  const area = drawing.width * drawing.height;
+  const cellArea = Math.max(1, cell.width * cell.height);
+  if (area < cellArea * 0.08 || area > cellArea * 1.75) return false;
+  return overlapArea(drawing, cell) / Math.max(1, area) > 0.45;
+}
+
+function textCrossesCells(marks: PageMarks, cells: readonly PdfBox[], page: PageBox): boolean {
+  return bodyText(marks, page).some((text) => cells.filter((cell) => {
+    const cx = cell.x + cell.width / 2;
+    const cy = cell.y + cell.height / 2;
+    return cx >= text.x && cx <= text.x + text.width && cy >= text.y && cy <= text.y + text.height;
+  }).length >= 2);
+}
+
+/**
+ * A whole-page crop on a document that already has a 2×2.
+ * Four filled cells become that grid. One filled cell is cropped to the cell.
+ * Four filled cells plus a line that crosses the gutter stays one page and is flagged.
+ */
+function restoreCollapsedPage(page: DocumentPage, cells: readonly PdfBox[]): ContentDecision | undefined {
+  if (cells.length !== 4 || page.crops.length !== 1 || !page.crops[0] || !coversMostOfPage(page.crops[0], page.pageBox)) return undefined;
+  const filled = cells.filter((cell) => cellFilledForGrid(cell, page.marks, page.pageBox));
+  const crosses = textCrossesCells(page.marks, cells, page.pageBox);
+  if (filled.length === 4 && !crosses) {
+    return {
+      crops: sortRowMajor(cells, page.pageBox),
+      layoutId: 'two-by-two',
+      review: false,
+      reason: 'Per-page detection collapsed, so this page uses the document grid.',
+    };
+  }
+  if (filled.length === 4 && crosses) {
+    return {
+      crops: [{ x: page.pageBox.x, y: page.pageBox.y, width: page.pageBox.width, height: page.pageBox.height }],
+      layoutId: 'one-up',
+      review: true,
+      reason: 'A document grid was collapsed to one page, so review this page.',
+    };
+  }
+  const signals = cells.map((cell) => cellSignal(cell, page.marks, page.pageBox));
+  const best = signals.reduce((top, count, index) => (count > signals[top]! ? index : top), 0);
+  const others = signals.reduce((sum, count, index) => (index === best ? sum : sum + count), 0);
+  const only = cells[best];
+  const body = bodyText(page.marks, page.pageBox);
+  const textOutside = only ? body.filter((text) => !textBelongsToCell(text, only, page.pageBox)).length : body.length;
+  if (
+    only
+    && (signals[best] ?? 0) > 0
+    && others === 0
+    && textOutside === 0
+    && passesSlideBox(only, page.pageBox)
+    && !contentSpreadsAcrossPage(page.marks, page.pageBox)
+  ) {
+    return { crops: [only], layoutId: 'one-up', review: false, reason: 'One slide card on this page, cropped to that card.' };
+  }
+  return undefined;
+}
+
 /**
  * Once several pages share a 2×2, a later page with one filled cell uses that cell,
- * and a pair that does not land on those cells stays one flagged page.
+ * a page whose own detection collapsed to one picture uses that grid,
+ * and replacing a multi-cell layout with one whole page sets review.
  */
 export function refineAgainstDocumentGrid(pages: readonly DocumentPage[]): ContentDecision[] {
   const template = gridTemplate(pages);
   return pages.map((page) => {
-    if (page.review || !template) {
+    if (!template) {
       return { crops: [...page.crops], layoutId: page.layoutId, review: page.review, reason: page.reason };
     }
     const cells = template.map((ratio) => ({
@@ -434,23 +532,19 @@ export function refineAgainstDocumentGrid(pages: readonly DocumentPage[]): Conte
       height: ratio.height * page.pageBox.height,
     }));
     if (page.crops.length >= 3) {
+      if (page.review) {
+        return { crops: [...page.crops], layoutId: page.layoutId, review: page.review, reason: page.reason };
+      }
       return snapOffsetGrid(page, cells);
+    }
+    const restored = restoreCollapsedPage(page, cells);
+    if (restored) return restored;
+    if (page.review) {
+      return { crops: [...page.crops], layoutId: page.layoutId, review: page.review, reason: page.reason };
     }
     if (page.crops.length === 2 && pageIsFullBleed(page.marks, page.pageBox) && !page.crops.every((crop) => cells.some((cell) => iou(crop, cell) >= 0.55))) {
       const pageCrop = { x: page.pageBox.x, y: page.pageBox.y, width: page.pageBox.width, height: page.pageBox.height };
-      return { crops: [pageCrop], layoutId: 'one-up', review: false, reason: 'This page is one slide.' };
-    }
-    if (page.crops.length === 1 && page.crops[0] && coversMostOfPage(page.crops[0], page.pageBox) && !pageIsFullBleed(page.marks, page.pageBox)) {
-      const counts = cells.map((cell) => cellSignal(cell, page.marks, page.pageBox));
-      const best = counts.reduce((top, count, index) => (count > counts[top]! ? index : top), 0);
-      const bestCount = counts[best] ?? 0;
-      const others = counts.reduce((sum, count, index) => (index === best ? sum : sum + count), 0);
-      const only = cells[best];
-      const body = bodyText(page.marks, page.pageBox);
-      const textOutside = only ? body.filter((text) => !textBelongsToCell(text, only, page.pageBox)).length : body.length;
-      if (only && bestCount > 0 && others === 0 && textOutside === 0 && passesSlideBox(only, page.pageBox) && !contentSpreadsAcrossPage(page.marks, page.pageBox)) {
-        return { crops: [only], layoutId: 'one-up', review: false, reason: 'One slide card on this page, cropped to that card.' };
-      }
+      return { crops: [pageCrop], layoutId: 'one-up', review: true, reason: 'A detected multi-cell layout was replaced by one page, so review this page.' };
     }
     const left = page.crops[0];
     const right = page.crops[1];
