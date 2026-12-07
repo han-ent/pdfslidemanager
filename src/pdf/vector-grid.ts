@@ -384,6 +384,7 @@ function contentFraction(card: PdfBox & { source?: VectorRect['source'] }, rects
     const overlap = overlapArea(rect, card);
     if (overlap <= 0) continue;
     if (rect.source === 'image' || rect.source === 'form') {
+      if (area > cardArea * 1.8) continue;
       covered += overlap;
       continue;
     }

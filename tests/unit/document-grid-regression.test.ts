@@ -24,11 +24,12 @@ describe('whole-document grid refinement', () => {
       'plain', 'wide', 'lone', 'odd-image', 'tight',
       'grid-image', 'grid', 'three', 'plain', 'grid-image',
       'tight', 'wide', 'lone', 'grid-image', 'plain',
+      'three', 'lone-image', 'picture-pair', 'offset',
     ] as const;
     const pages = kinds.map((kind) => fixture(kind, cells, wide, odd, tight));
     const decided = decide(pages);
     const counts = decided.map((page) => page.crops.length);
-    const expected = [4, 4, 4, 3, 1, 1, 4, 1, 1, 2, 4, 4, 3, 1, 4, 2, 4, 1, 4, 1];
+    const expected = [4, 4, 4, 3, 1, 1, 4, 1, 1, 2, 4, 4, 3, 1, 4, 2, 4, 1, 4, 1, 3, 1, 1, 4];
 
     expect(counts).toEqual(expected);
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(expected.reduce((sum, count) => sum + count, 0));
@@ -38,9 +39,26 @@ describe('whole-document grid refinement', () => {
         expect(page.review, kind).toBe(false);
         expect(page.crops, kind).toHaveLength(4);
       }
-      if (kind === 'lone') {
+      if (kind === 'three') {
+        expect(page.crops).toHaveLength(3);
+        expect(page.crops.some((crop) => iou(crop, cells[2]!) > 0.5)).toBe(false);
+      }
+      if (kind === 'lone' || kind === 'lone-image') {
         expect(page.review).toBe(false);
-        expect(page.crops[0]!.width).toBeLessThan(PAGE.width * 0.6);
+        expect(page.crops).toHaveLength(1);
+        expect(page.crops[0]!.width).not.toBe(PAGE.width);
+        expect(iou(page.crops[0]!, cells[0]!)).toBeGreaterThan(0.85);
+      }
+      if (kind === 'offset') {
+        expect(page.review).toBe(false);
+        expect(page.crops).toHaveLength(4);
+        cells.forEach((cell) => {
+          expect(page.crops.some((crop) => iou(crop, cell) > 0.9)).toBe(true);
+        });
+      }
+      if (kind === 'picture-pair') {
+        expect(page.crops).toHaveLength(1);
+        expect(page.crops[0]!.width).toBe(PAGE.width);
       }
       if (kind === 'plain' || kind === 'plain-image' || kind === 'odd-image') {
         expect(page.review).toBe(false);
@@ -67,7 +85,7 @@ function decide(pages: ReturnType<typeof fixture>[]) {
 }
 
 function fixture(
-  kind: 'grid' | 'grid-image' | 'grid-image-edge' | 'three' | 'plain' | 'plain-image' | 'wide' | 'lone' | 'odd-image' | 'tight',
+  kind: 'grid' | 'grid-image' | 'grid-image-edge' | 'three' | 'plain' | 'plain-image' | 'wide' | 'lone' | 'lone-image' | 'odd-image' | 'tight' | 'picture-pair' | 'offset',
   cells: PdfBox[],
   wide: PdfBox[],
   odd: PdfBox[],
@@ -111,8 +129,27 @@ function fixture(
     }), 'two-up-vertical');
   }
   if (kind === 'lone') return page([full()], mark({ texts: [title(cells[0]!, '한 장'), { x: 690, y: 4, width: 16, height: 10, text: '137' }] }), 'one-up');
+  if (kind === 'lone-image') return page([full()], mark({ images: [{ ...cells[0]! }], texts: [title(cells[0]!, 'slide')] }), 'one-up');
   if (kind === 'odd-image') return page(odd, mark({ images: [full()], drawings: odd.map((box) => ({ ...box })) }), 'two-up-horizontal');
+  if (kind === 'picture-pair') {
+    return page([
+      { x: 80, y: 40, width: 250, height: 140 },
+      { x: 400, y: 48, width: 240, height: 150 },
+    ], mark({ images: [full()] }), 'two-up-horizontal');
+  }
+  if (kind === 'offset') {
+    return page(cells.map((cell) => ({ x: cell.x + 20, y: cell.y - 12, width: cell.width, height: cell.height })), mark({ texts }), 'two-by-two');
+  }
   return page(tight, mark({ texts: [title(cells[0]!, 'left'), title(cells[1]!, 'Tacrine')] }), 'two-up-horizontal');
+}
+
+function iou(a: PdfBox, b: PdfBox): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return 0;
+  const intersection = width * height;
+  const union = a.width * a.height + b.width * b.height - intersection;
+  return union <= 0 ? 0 : intersection / union;
 }
 
 function page(crops: PdfBox[], marks: PageMarks, layoutId: LayoutPresetId) {
