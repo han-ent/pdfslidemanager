@@ -46,6 +46,28 @@ test('skips an empty card and keeps a full-bleed page as one slide', async ({ pa
   await expect(page.getByTestId('crop-overlay-item')).toHaveCount(1);
 });
 
+test('does not let the export panel cover the page-range control', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByTestId('pdf-input').setInputFiles(FIXTURE);
+  await expect(page.getByTestId('workspace')).toBeVisible({ timeout: 30_000 });
+  const boxes = await page.evaluate(() => {
+    const range = document.querySelector('[data-testid="range-input"]');
+    const panel = document.querySelector('.export-panel');
+    if (!range || !panel) return null;
+    const a = range.getBoundingClientRect();
+    const b = panel.getBoundingClientRect();
+    const width = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const height = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return { overlap: width * height, rangeTop: a.top, rangeBottom: a.bottom, panelTop: b.top };
+  });
+  expect(boxes).not.toBeNull();
+  expect(boxes!.overlap).toBe(0);
+  expect(boxes!.rangeTop).toBeGreaterThanOrEqual(0);
+  expect(boxes!.rangeBottom).toBeLessThanOrEqual(800);
+  expect(boxes!.panelTop).toBeGreaterThanOrEqual(boxes!.rangeBottom);
+});
+
 test('does not let the sticky header cover the preview on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');

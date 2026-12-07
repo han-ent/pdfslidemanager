@@ -34,11 +34,49 @@ describe('vector slide cards', () => {
     expect(grid?.crops).toHaveLength(4);
   });
 
-  it('skips the empty cell on a partial last page and keeps left-to-right, top-to-bottom order', () => {
+  it('skips the empty cell on a partial last page and sends the short grid to review', () => {
     const grid = detectVectorGrid(paintCards({ columns: 2, rows: 2, empty: [3] }), PAGE, false);
+    expect(grid?.review).toBe(true);
     expect(grid?.crops).toHaveLength(3);
     expect(grid?.crops.map((crop) => [crop.row, crop.column])).toEqual([[0, 0], [0, 1], [1, 0]]);
     expect(meanIoU(grid?.crops ?? [], cardSlots(2, 2).filter((_, index) => index !== 3))).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it('combines vector cards with cell-sized images and infers a fourth cell that has content', () => {
+    const slots = cardSlots(2, 2);
+    const vector = paintCards({ columns: 2, rows: 2, empty: [2, 3] });
+    const images: VectorRect[] = [2, 3].map((index) => ({ ...slots[index]!, filled: true, stroked: false, source: 'image' }));
+    const mixed = detectVectorGrid([...vector, ...images], PAGE, true);
+    expect(mixed?.review).toBeUndefined();
+    expect(mixed?.crops).toHaveLength(4);
+    expect(meanIoU(mixed?.crops ?? [], slots)).toBeGreaterThanOrEqual(0.9);
+
+    const three = paintCards({ columns: 2, rows: 2, empty: [3] });
+    const crumb: VectorRect = {
+      x: slots[3]!.x + 40,
+      y: slots[3]!.y + 40,
+      width: 80,
+      height: 50,
+      filled: true,
+      stroked: false,
+      source: 'image',
+    };
+    const inferred = detectVectorGrid([...three, crumb], PAGE, false);
+    expect(inferred?.crops).toHaveLength(4);
+    expect(inferred?.crops.some((crop) => crop.row === 1 && crop.column === 1)).toBe(true);
+    expect(inferred?.review).toBeUndefined();
+  });
+
+  it('keeps a title page as one slide when there is no repeated card grid', () => {
+    const bands: VectorRect[] = [
+      { x: 80, y: 360, width: 520, height: 48, filled: true, stroked: false },
+      { x: 80, y: 180, width: 400, height: 24, filled: true, stroked: false },
+    ];
+    const cover = detectVectorGrid(bands, PAGE, true);
+    expect(cover).toMatchObject({ kind: 'untouched', columns: 1, rows: 1 });
+    expect(cover?.review).toBeUndefined();
+    expect(cover?.crops).toHaveLength(1);
+    expect(cover?.crops[0]?.width).toBe(PAGE.width);
   });
 
   it('keeps padding inside the gutter midpoint', () => {
@@ -72,6 +110,11 @@ describe('vector detection on a generated PDF', () => {
       expect(twoByOne?.visualCropRects).toHaveLength(2);
       expect(cover?.layoutId).toBe('one-up');
       expect(cover?.visualCropRects).toHaveLength(1);
+      expect(cover?.reviewState).toBe('ready');
+      const mixed = await suggestVectorLayout(pdf as never, 5, PAGE);
+      expect(mixed?.layoutId).toBe('two-by-two');
+      expect(mixed?.reviewState).toBe('ready');
+      expect(mixed?.visualCropRects).toHaveLength(4);
     } finally {
       await task.destroy();
     }
@@ -132,6 +175,23 @@ async function lecturePdf(): Promise<Uint8Array> {
   drawPage(pdf, 2, 1, []);
   const cover = pdf.addPage([PAGE.width, PAGE.height]);
   cover.drawText('Lecture title', { x: 80, y: 280, size: 36, font, color: rgb(0.1, 0.1, 0.15) });
+  cover.drawText('A second line that must not become its own slide', { x: 80, y: 220, size: 16, font, color: rgb(0.2, 0.2, 0.25) });
+  const mixed = pdf.addPage([PAGE.width, PAGE.height]);
+  const slots = cardSlots(2, 2);
+  const png = Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ));
+  const image = await pdf.embedPng(png);
+  slots.forEach((slot, index) => {
+    if (index < 2) {
+      mixed.drawRectangle({ x: slot.x + 2.5, y: slot.y - 2, width: slot.width, height: slot.height, color: rgb(0.84, 0.84, 0.86) });
+      mixed.drawRectangle({ x: slot.x, y: slot.y, width: slot.width, height: slot.height, borderColor: rgb(0.4, 0.4, 0.45), borderWidth: 1, color: rgb(1, 1, 1) });
+      mixed.drawRectangle({ x: slot.x + 18, y: slot.y + 18, width: slot.width - 36, height: slot.height - 36, color: rgb(0.2, 0.32, 0.55) });
+      return;
+    }
+    mixed.drawImage(image, { x: slot.x, y: slot.y, width: slot.width, height: slot.height });
+  });
   return pdf.save();
 }
 

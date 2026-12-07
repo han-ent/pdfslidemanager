@@ -92,9 +92,9 @@ function suggestionFromVector(vectorGrid: VectorGridDetection, pageBox: PageBox)
       : 'two-up-horizontal';
   return suggestionFromDetection({
     source: 'projection-profile',
-    outcome: vectorGrid.crops.length === 1 ? 'one-up' : 'detected-grid',
+    outcome: vectorGrid.review ? 'review-needed' : vectorGrid.crops.length === 1 ? 'one-up' : 'detected-grid',
     layoutId,
-    confidence: 'high',
+    confidence: vectorGrid.review ? 'review-needed' : 'high',
     score: vectorGrid.kind === 'grid' ? 0.98 : 0.8,
     columns: vectorGrid.columns,
     rows: vectorGrid.rows,
@@ -120,8 +120,10 @@ function suggestionFromVector(vectorGrid: VectorGridDetection, pageBox: PageBox)
 }
 
 function suggestionFromDetection(detection: DetectionMetadata & { reason: string }): LayoutSuggestion {
+  const slots = detection.columns * detection.rows;
+  const shortGrid = detection.cropRects.length === 0 || (slots >= 2 && detection.cropRects.length < slots);
   const reviewState: ReviewState =
-    detection.cropRects.length === 0 ||
+    shortGrid ||
     detection.outcome === 'review-needed' ||
     detection.confidence === 'low' ||
     detection.confidence === 'review-needed'

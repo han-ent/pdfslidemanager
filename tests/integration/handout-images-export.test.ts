@@ -19,7 +19,7 @@ describe('embedded image cells and export size', () => {
     }
     for (const plan of plans) {
       expect(plan.layoutId).toBe('two-by-two');
-      expect(plan.reviewState).toBe('ready');
+      expect(plan.reviewState).toBe('review-needed');
       expect(plan.cropBoxes).toHaveLength(3);
       expect(meanIoU(plan.cropBoxes, expectedImageBoxes([3]))).toBeGreaterThanOrEqual(0.9);
     }

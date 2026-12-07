@@ -6,6 +6,8 @@ import type { PdfJsPageLike } from './load';
 export interface VectorRect extends PdfBox {
   filled: boolean;
   stroked: boolean;
+  /** A cell-sized image or form is a card even when the frame is not a vector path. */
+  source?: 'shape' | 'image' | 'form';
 }
 
 export interface VectorCrop extends PdfBox {
@@ -19,6 +21,8 @@ export interface VectorGridDetection {
   rows: number;
   crops: VectorCrop[];
   reason: string;
+  /** A short grid is kept for preview but must not be exported as if it were complete. */
+  review?: boolean;
 }
 
 const FILL_OPS = new Set<number>([
@@ -38,6 +42,9 @@ const STROKE_OPS = new Set<number>([
   OPS.closeEOFillStroke,
 ]);
 const TEXT_OPS = new Set<number>([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+const IMAGE_OPS = new Set<number>(
+  [OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject].filter((value) => typeof value === 'number'),
+);
 
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 
@@ -51,17 +58,26 @@ export function detectVectorGrid(rects: readonly VectorRect[], pageBox: PageBox,
   const slideRects = rects.filter((rect) => isSlideSized(rect, pageBox));
   const cards = clusterSlideCards(slideRects);
   const grid = arrangeCards(cards, pageBox, rects);
-  if (grid) return grid;
-  if (hasText && cards.length === 0) {
+  if (grid) return flagShortGrid(grid);
+  // Three or more similar cards that are not a 2-column handout (a 2×3 or 3×2)
+  // stay with the raster detector. Fewer than that, on a text or vector page, is a
+  // cover: one region, or no repeated card grid, so it stays 1×1.
+  if (cards.length >= 3) return undefined;
+  const drawn = rects.some((rect) => rect.source !== 'image' && !isPageBackground(rect, pageBox));
+  if (hasText || drawn || (cards.length > 0 && cards.length < 3)) {
     return {
       kind: 'untouched',
       columns: 1,
       rows: 1,
       crops: [{ x: pageBox.x, y: pageBox.y, width: pageBox.width, height: pageBox.height, row: 0, column: 0 }],
-      reason: 'No slide cards on this text page, so it stays one slide.',
+      reason: 'No repeated slide-card grid, so this page stays one slide.',
     };
   }
   return undefined;
+}
+
+function isPageBackground(rect: PdfBox, pageBox: PageBox): boolean {
+  return rect.width >= pageBox.width * 0.9 && rect.height >= pageBox.height * 0.9;
 }
 
 export async function detectVectorGridOnPage(page: PdfJsPageLike, pageBox: PageBox): Promise<VectorGridDetection | undefined> {
@@ -112,7 +128,12 @@ export function readVectorPaint(fnArray: ArrayLike<number>, argsArray: ArrayLike
     }
     if (fn === OPS.paintFormXObjectBegin && Array.isArray(args)) {
       const form = formBox(args, stack[stack.length - 1] ?? IDENTITY);
-      if (form) rects.push({ ...form, filled: true, stroked: false });
+      if (form) rects.push({ ...form, filled: true, stroked: false, source: 'form' });
+      continue;
+    }
+    if (IMAGE_OPS.has(fn)) {
+      const box = transformBox({ x: 0, y: 0, width: 1, height: 1 }, stack[stack.length - 1] ?? IDENTITY);
+      if (box.width > 1 && box.height > 1) rects.push({ ...box, filled: true, stroked: false, source: 'image' });
       continue;
     }
     if (pending && (FILL_OPS.has(fn) || STROKE_OPS.has(fn))) {
@@ -277,7 +298,7 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
     const current = cells.get(key);
     if (!current || item.card.width * item.card.height > current.width * current.height) cells.set(key, item.card);
   }
-  const occupied: Array<VectorCrop & { visual: PdfBox }> = [];
+  const occupied: Array<VectorRect & VectorCrop & { visual: PdfBox }> = [];
   for (let row = 0; row < rows.length; row += 1) {
     for (let column = 0; column < columns.length; column += 1) {
       const card = cells.get(`${row}:${column}`);
@@ -288,7 +309,8 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
   if (occupied.length < 2) return undefined;
   const withContent = occupied.filter((card) => cardHasInnerContent(card, allRects));
   const kept = withContent.length > 0 && withContent.length < occupied.length ? withContent : occupied;
-  const padded = padWithinGaps(kept, pageBox);
+  const completed = inferMissingCell(kept, rows.length, allRects);
+  const padded = padWithinGaps(completed, pageBox);
   const empty = rows.length * columns.length - padded.length;
   return {
     kind: 'grid',
@@ -301,9 +323,13 @@ function arrangeCards(cards: readonly VectorRect[], pageBox: PageBox, allRects: 
   };
 }
 
-function cardHasInnerContent(card: PdfBox, rects: readonly VectorRect[]): boolean {
+function cardHasInnerContent(card: VectorRect, rects: readonly VectorRect[]): boolean {
+  if (card.source === 'image' || card.source === 'form') return true;
   const cardArea = Math.max(1, card.width * card.height);
   return rects.some((rect) => {
+    if (rect.source === 'image' || rect.source === 'form') {
+      return overlapArea(rect, card) >= Math.min(rect.width * rect.height, cardArea) * 0.45;
+    }
     const area = rect.width * rect.height;
     if (area > cardArea * 0.92 || area < Math.max(40, cardArea * 0.04)) return false;
     const inset = 2;
@@ -314,7 +340,58 @@ function cardHasInnerContent(card: PdfBox, rects: readonly VectorRect[]): boolea
   });
 }
 
-function padWithinGaps(cards: Array<VectorCrop & { visual: PdfBox }>, pageBox: PageBox): VectorCrop[] {
+/** When three cells of a 2×2 are present, fill the fourth if that slot has any real content. */
+function inferMissingCell(
+  cards: Array<VectorRect & VectorCrop & { visual: PdfBox }>,
+  rows: number,
+  rects: readonly VectorRect[],
+): Array<VectorCrop & { visual: PdfBox }> {
+  if (rows !== 2 || cards.length !== 3) return cards;
+  let missingRow = -1;
+  let missingColumn = -1;
+  for (let row = 0; row < 2 && missingRow < 0; row += 1) {
+    for (let column = 0; column < 2; column += 1) {
+      if (!cards.some((card) => card.row === row && card.column === column)) {
+        missingRow = row;
+        missingColumn = column;
+        break;
+      }
+    }
+  }
+  if (missingRow < 0 || missingColumn < 0) return cards;
+  const sameRow = cards.find((card) => card.row === missingRow);
+  const sameColumn = cards.find((card) => card.column === missingColumn);
+  if (!sameRow || !sameColumn) return cards;
+  const predicted: PdfBox = { x: sameColumn.x, y: sameRow.y, width: sameColumn.width, height: sameRow.height };
+  if (!slotHasContent(predicted, rects)) return cards;
+  return [...cards, { ...predicted, row: missingRow, column: missingColumn, visual: predicted, filled: true, stroked: false }];
+}
+
+function slotHasContent(slot: PdfBox, rects: readonly VectorRect[]): boolean {
+  const slotArea = Math.max(1, slot.width * slot.height);
+  return rects.some((rect) => {
+    const area = rect.width * rect.height;
+    if (rect.source === 'image' || rect.source === 'form') {
+      return overlapArea(rect, slot) >= Math.min(area, slotArea) * 0.3;
+    }
+    if (area > slotArea * 0.75 || area < Math.max(40, slotArea * 0.02)) return false;
+    const centerX = rect.x + rect.width / 2;
+    const centerY = rect.y + rect.height / 2;
+    return centerX >= slot.x && centerX <= slot.x + slot.width && centerY >= slot.y && centerY <= slot.y + slot.height;
+  });
+}
+
+function flagShortGrid(grid: VectorGridDetection): VectorGridDetection {
+  const slots = grid.columns * grid.rows;
+  if (grid.crops.length > 0 && (slots < 2 || grid.crops.length >= slots)) return grid;
+  return {
+    ...grid,
+    review: true,
+    reason: `${grid.reason} Only ${grid.crops.length} of ${slots} cells were found, so review this page.`,
+  };
+}
+
+function padWithinGaps(cards: Array<VectorCrop & { visual?: PdfBox }>, pageBox: PageBox): VectorCrop[] {
   return cards.map((card) => {
     let left = card.x;
     let bottom = card.y;
