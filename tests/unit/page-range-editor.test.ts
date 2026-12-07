@@ -198,6 +198,28 @@ describe('createInspectorPanel saved layout controls', () => {
       'delete:saved-layout-2',
     ]);
   });
+
+  it('applies the current layout to every page or only the checked pages', () => {
+    const calls: string[] = [];
+    const panel = createInspectorPanel({
+      page: createPagePlan(),
+      pageCount: 4,
+      checkedPageRange: '1,3',
+      onLayoutChange: () => undefined,
+      onApplyRange: (range, layoutId) => calls.push(`${layoutId}:${range}`),
+      onApplyCurrentTemplateToRange: () => undefined,
+      onResetPage: () => undefined,
+    });
+    const all = getInput(panel, 'apply-scope-all');
+    all.checked = true;
+    all.dispatchEvent(new Event('change', { bubbles: true }));
+    getButton(panel, 'apply-range-button').click();
+    const checked = getInput(panel, 'apply-scope-checked');
+    checked.checked = true;
+    checked.dispatchEvent(new Event('change', { bubbles: true }));
+    getButton(panel, 'apply-range-button').click();
+    expect(calls).toEqual(['two-up-horizontal:1-4', 'two-up-horizontal:1,3']);
+  });
 });
 
 function expectText(element: HTMLElement, expected: string): void {

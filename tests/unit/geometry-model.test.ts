@@ -404,15 +404,18 @@ describe('G001 geometry model regressions', () => {
       rows: 1,
       readingOrder: 'row-major',
     });
-    expect(saved.template.rects.map((rect) => [rect.label, rect.order, rect.row, rect.column, pickBox(rect)])).toEqual([
-      ['A', 1, 0, 0, { x: 20, y: 80, width: 220, height: 280 }],
-      ['B', 2, 0, 1, { x: 310, y: 80, width: 220, height: 280 }],
+    expect(saved.template.unit).toBe('ratio');
+    expect(saved.template.rects.map((rect) => [rect.label, rect.order, rect.row, rect.column])).toEqual([
+      ['A', 1, 0, 0],
+      ['B', 2, 0, 1],
     ]);
+    expect(pickBox(saved.template.rects[0]!)).toEqual({ x: 20 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 });
+    expect(pickBox(saved.template.rects[1]!)).toEqual({ x: 310 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 });
     expect(saved.template.rects).toHaveLength(2);
     expect(saved.template.rects).not.toEqual(staleAliasPlan.crops.map((crop) => pdfBoxToVisualRect(crop, staleAliasPlan.pageBox)));
 
     source.cropBoxes[0]!.x = 999;
-    expect(saved.template.rects[0]).toMatchObject({ x: 20, y: 80, width: 220, height: 280 });
+    expect(saved.template.rects[0]).toMatchObject({ x: 20 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 });
   });
 
   it('rejects saved layout create and update from review-needed source pages', () => {
@@ -503,8 +506,8 @@ describe('G001 geometry model regressions', () => {
     });
 
     expect(saved.template.rects.map((rect) => [rect.label, pickBox(rect)])).toEqual([
-      ['A', { x: 20, y: 80, width: 220, height: 280 }],
-      ['B', { x: 310, y: 80, width: 220, height: 280 }],
+      ['A', { x: 20 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 }],
+      ['B', { x: 310 / 600, y: 80 / 400, width: 220 / 600, height: 280 / 400 }],
     ]);
     expect(oldAppliedPageTwo.cropBoxes.map((crop) => [crop.label, pickBox(crop)])).toEqual([
       ['A', { x: 10, y: 20, width: 110, height: 140 }],
@@ -516,8 +519,8 @@ describe('G001 geometry model regressions', () => {
     expect(updated).toMatchObject({ id: saved.id, name: saved.name, sourcePageIndex: 0, sourcePageNumber: 1 });
     expect(updated).not.toBe(saved);
     expect(updated?.template.rects.map((rect) => [rect.label, pickBox(rect)])).toEqual([
-      ['Wide A', { x: 40, y: 70, width: 180, height: 260 }],
-      ['Wide B', { x: 360, y: 70, width: 180, height: 260 }],
+      ['Wide A', { x: 40 / 600, y: 70 / 400, width: 180 / 600, height: 260 / 400 }],
+      ['Wide B', { x: 360 / 600, y: 70 / 400, width: 180 / 600, height: 260 / 400 }],
     ]);
     expect(withOriginalApplied[1]).toBe(oldAppliedPageTwo);
     expect(withOriginalApplied[1]?.cropBoxes.map((crop) => [crop.label, pickBox(crop)])).toEqual([
@@ -532,7 +535,7 @@ describe('G001 geometry model regressions', () => {
     ]);
 
     editedSource.cropBoxes[0]!.x = 777;
-    expect(updated?.template.rects[0]).toMatchObject({ x: 40, y: 70, width: 180, height: 260 });
+    expect(updated?.template.rects[0]).toMatchObject({ x: 40 / 600, y: 70 / 400, width: 180 / 600, height: 260 / 400 });
   });
 
   it('validates saved layout rename attempts and reuses the smallest unused Layout N name', () => {
@@ -571,7 +574,7 @@ describe('G001 geometry model regressions', () => {
 
     const updated = updateSavedLayoutTemplateFromPage(saved, pages[0]!);
     pages[0]!.cropBoxes[0]!.x = 90;
-    expect(updated?.template.rects[0]?.x).toBe(80);
+    expect(updated?.template.rects[0]?.x).toBeCloseTo(80 / 600);
 
     const templated = applySavedLayoutTemplateToPageRange(pages, '2', updated!);
     const appliedCrop = templated[1]!.cropBoxes[0]!;

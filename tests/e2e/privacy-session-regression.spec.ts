@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   await writeFixture(NEXT_FIXTURE, [{ layoutId: 'two-up-horizontal' }]);
 });
 
-test('forgets saved crop layouts across reload and the next loaded PDF without browser storage', async ({ page }) => {
+test('remembers crop-layout ratios across reload and does not store the PDF', async ({ page }) => {
   await page.goto('/');
   await page.getByTestId('pdf-input').setInputFiles(resolve(SESSION_FIXTURE));
   await expect(page.getByTestId('workspace')).toBeVisible({ timeout: 20_000 });
@@ -34,16 +34,25 @@ test('forgets saved crop layouts across reload and the next loaded PDF without b
   await expect(page.getByTestId('saved-layout-select')).toContainText('Session Layout');
   await openSavedMenu(page);
   await expect(page.getByTestId('saved-layout-name-input')).toHaveValue('Session Layout');
-  await expect.poll(() => browserStorageSnapshot(page)).toEqual({ localStorageKeys: [], sessionStorageKeys: [] });
+  await expect.poll(() => browserStorageSnapshot(page)).toEqual({
+    localStorageKeys: ['pdfslidemanager.cropLayouts'],
+    sessionStorageKeys: [],
+  });
+  const stored = await page.evaluate(() => localStorage.getItem('pdfslidemanager.cropLayouts') ?? '');
+  expect(stored).toContain('Session Layout');
+  expect(stored).toContain('"unit":"ratio"');
+  expect(stored).not.toContain('%PDF');
 
   await page.reload();
   await expect(page.getByTestId('dropzone')).toContainText('이 브라우저 안에서만');
-  await expect.poll(() => browserStorageSnapshot(page)).toEqual({ localStorageKeys: [], sessionStorageKeys: [] });
+  await expect.poll(() => browserStorageSnapshot(page)).toEqual({
+    localStorageKeys: ['pdfslidemanager.cropLayouts'],
+    sessionStorageKeys: [],
+  });
 
   await page.getByTestId('pdf-input').setInputFiles(resolve(NEXT_FIXTURE));
   await expect(page.getByTestId('export-panel')).toContainText('e2e-session-next.pdf', { timeout: 20_000 });
-  await expect(page.getByTestId('saved-layout-empty-state')).toContainText('저장한 자르기가 없습니다');
-  await expect(page.getByTestId('saved-layout-select')).toHaveCount(0);
+  await expect(page.getByTestId('saved-layout-select')).toContainText('Session Layout');
 });
 
 test('exports locally without source mutation and every downloaded page is A4 landscape', async ({ page }) => {

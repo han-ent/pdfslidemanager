@@ -40,9 +40,10 @@ export interface AppState {
 
 export type AppAction =
   | { type: 'loading'; message: string }
-  | { type: 'loaded'; sourceFileName: string; sourceByteLength: number; sourceHash: string; pages: PagePlan[]; initialPages: PagePlan[]; plan: ConversionPlan }
+  | { type: 'loaded'; sourceFileName: string; sourceByteLength: number; sourceHash: string; pages: PagePlan[]; initialPages: PagePlan[]; plan: ConversionPlan; statusMessage?: string }
   | { type: 'select-page'; pageIndex: number }
-  | { type: 'update-pages'; pages: PagePlan[]; plan: ConversionPlan }
+  | { type: 'update-pages'; pages: PagePlan[]; plan: ConversionPlan; statusMessage?: string; initialPages?: PagePlan[] }
+  | { type: 'hydrate-saved-layouts'; savedLayouts: SavedLayoutTemplate[] }
   | { type: 'save-saved-layout'; page: PagePlan; options?: SaveSavedLayoutOptions }
   | { type: 'select-saved-layout'; savedLayoutId: string | null }
   | { type: 'rename-saved-layout'; savedLayoutId: string; name: string }
@@ -84,6 +85,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'loading':
       return {
         ...initialState,
+        savedLayouts: state.savedLayouts,
+        selectedSavedLayoutId: state.selectedSavedLayoutId,
         phase: 'loading',
         view: 'loading',
         statusMessage: action.message,
@@ -91,6 +94,8 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'load-start':
       return {
         ...initialState,
+        savedLayouts: state.savedLayouts,
+        selectedSavedLayoutId: state.selectedSavedLayoutId,
         phase: 'loading',
         view: 'loading',
         statusMessage: ko.readingLocally,
@@ -105,11 +110,9 @@ export function reducer(state: AppState, action: AppAction): AppState {
         sourceHash: action.sourceHash,
         pages: action.pages,
         initialPages: action.initialPages,
-        savedLayouts: [],
-        selectedSavedLayoutId: null,
         plan: action.plan,
         selectedPageIndex: 0,
-        statusMessage: ko.layoutsReady,
+        statusMessage: action.statusMessage ?? ko.layoutsReady,
         errorMessage: '',
         error: null,
         exportResult: null,
@@ -123,11 +126,18 @@ export function reducer(state: AppState, action: AppAction): AppState {
         ...state,
         pages: action.pages,
         plan: action.plan,
+        ...(action.initialPages ? { initialPages: action.initialPages } : {}),
         selectedPageIndex: clamp(state.selectedPageIndex, 0, Math.max(0, action.pages.length - 1)),
         phase: state.phase === 'empty' ? 'ready' : state.phase,
-        statusMessage: '',
+        statusMessage: action.statusMessage ?? state.statusMessage,
         errorMessage: '',
         error: null,
+      };
+    case 'hydrate-saved-layouts':
+      return {
+        ...state,
+        savedLayouts: action.savedLayouts.map(cloneSavedLayoutTemplate),
+        selectedSavedLayoutId: action.savedLayouts[0]?.id ?? null,
       };
     case 'save-saved-layout':
       return saveSavedLayoutFromPage(state, action.page, action.options);
@@ -153,7 +163,11 @@ export function reducer(state: AppState, action: AppAction): AppState {
     case 'drag-leave':
       return { ...state, isDragging: false };
     case 'reset':
-      return { ...initialState };
+      return {
+        ...initialState,
+        savedLayouts: state.savedLayouts,
+        selectedSavedLayoutId: state.selectedSavedLayoutId,
+      };
     default:
       return state;
   }

@@ -1,9 +1,10 @@
 import { layoutLabels } from '../i18n';
 import type { ConfidenceLevel, DetectedCropRect, DetectionMetadata, GridSpec, LayoutPresetId, PageBox, ReviewState } from '../types';
-import { LAYOUT_PRESETS } from './grid';
+import { LAYOUT_PRESETS, pdfBoxToVisualRect, visualPageSize } from './grid';
 import { detectImagePlacementGrid } from './image-placements';
 import type { PdfJsDocumentLike } from './load';
 import { detectProjectionLayout, geometryFallbackDetection } from './projection-detect';
+import { detectVectorGridOnPage, type VectorGridDetection } from './vector-grid';
 
 export interface LayoutSuggestion {
   layoutId: LayoutPresetId;
@@ -29,7 +30,22 @@ export function suggestLayoutFromImage(imageData: ImageData, pageBox: PageBox): 
   return suggestionFromDetection(detectProjectionLayout(imageData, pageBox));
 }
 
-/** Prefer embedded-image cells when a page is a grid of figures; otherwise use the raster detector. */
+export async function suggestVectorLayout(
+  pdf: PdfJsDocumentLike,
+  pageNumber: number,
+  pageBox: PageBox,
+): Promise<LayoutSuggestion | undefined> {
+  try {
+    const page = await pdf.getPage(pageNumber);
+    const vectorGrid = await detectVectorGridOnPage(page, pageBox);
+    if (!vectorGrid) return undefined;
+    return suggestionFromVector(vectorGrid, pageBox);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Prefer vector slide cards, then embedded-image cells, then the raster detector. */
 export async function suggestLayoutForPdfPage(
   pdf: PdfJsDocumentLike,
   pageNumber: number,
@@ -38,6 +54,8 @@ export async function suggestLayoutForPdfPage(
 ): Promise<LayoutSuggestion> {
   try {
     const page = await pdf.getPage(pageNumber);
+    const vectorGrid = await detectVectorGridOnPage(page, pageBox);
+    if (vectorGrid) return suggestionFromVector(vectorGrid, pageBox);
     const imageGrid = await detectImagePlacementGrid(page, pageBox, imageData);
     if (imageGrid && imageGrid.cropRects.length > 0) {
       return suggestionFromDetection({
@@ -63,6 +81,42 @@ export async function suggestLayoutForPdfPage(
 
 export function suggestLayout(input: { width: number; height: number; bitmapSignals?: unknown }): LayoutSuggestion {
   return suggestLayoutFromPageBox({ x: 0, y: 0, width: input.width, height: input.height });
+}
+
+function suggestionFromVector(vectorGrid: VectorGridDetection, pageBox: PageBox): LayoutSuggestion {
+  const size = visualPageSize(pageBox, pageBox.rotation ?? 0);
+  const layoutId = vectorGrid.kind === 'untouched'
+    ? 'one-up'
+    : vectorGrid.rows === 2
+      ? 'two-by-two'
+      : 'two-up-horizontal';
+  return suggestionFromDetection({
+    source: 'projection-profile',
+    outcome: vectorGrid.crops.length === 1 ? 'one-up' : 'detected-grid',
+    layoutId,
+    confidence: 'high',
+    score: vectorGrid.kind === 'grid' ? 0.98 : 0.8,
+    columns: vectorGrid.columns,
+    rows: vectorGrid.rows,
+    warnings: [],
+    cropRects: vectorGrid.crops.map((crop, index) => {
+      const visual = pdfBoxToVisualRect(crop, pageBox);
+      return {
+        ...visual,
+        order: index + 1,
+        label: String(index + 1),
+        row: crop.row,
+        column: crop.column,
+        analysisRect: {
+          x: (visual.x / Math.max(1, size.width)) * 100,
+          y: (visual.y / Math.max(1, size.height)) * 100,
+          width: (visual.width / Math.max(1, size.width)) * 100,
+          height: (visual.height / Math.max(1, size.height)) * 100,
+        },
+      };
+    }),
+    reason: vectorGrid.reason,
+  });
 }
 
 function suggestionFromDetection(detection: DetectionMetadata & { reason: string }): LayoutSuggestion {

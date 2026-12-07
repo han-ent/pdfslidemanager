@@ -139,7 +139,8 @@ function findUnexpectedSourceMatches(patterns: readonly RegExp[], isAllowed: (ma
 }
 
 function isAllowedLocalePreferenceMatch(match: SourceMatch): boolean {
-  return match.relativePath === 'src/i18n/locale.ts' && String(match.pattern) === String(/\blocalStorage\b/);
+  if (String(match.pattern) !== String(/\blocalStorage\b/)) return false;
+  return match.relativePath === 'src/i18n/locale.ts' || match.relativePath === 'src/state/saved-layout-storage.ts';
 }
 
 function isAllowedUploadGuardMatch(match: SourceMatch): boolean {

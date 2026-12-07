@@ -450,6 +450,12 @@ select:disabled {
   list-style: none;
 }
 
+.thumbnail-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
 .thumbnail-button {
   display: grid;
   width: 100%;
@@ -1473,6 +1479,25 @@ select:disabled {
 
   .workspace {
     width: min(1560px, calc(100% - 16px));
+  }
+
+  .thumbnail-rail {
+    max-height: 72px;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .thumbnail-list {
+    display: flex;
+    flex-direction: row;
+    width: max-content;
+  }
+
+  .thumbnail-button {
+    width: auto;
+    min-width: 44px;
+    flex: 0 0 auto;
   }
 
   .top-bar {

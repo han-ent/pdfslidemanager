@@ -3,6 +3,7 @@ import { createSplitPdf } from '../pdf/convert';
 import type { ConversionPlan } from '../types';
 import type { AppState } from '../state/store';
 import { element, formatBytes } from './dom';
+import { isPendingAnalysisReason } from './preview';
 
 export interface ExportPanelOptions {
   state: AppState;
@@ -36,8 +37,9 @@ export interface ExportAdapters {
 export function createExportPanel({ state, objectUrl, onConvert, onReset }: ExportPanelOptions): HTMLElement {
   const plan = state.plan;
   const panel = element('section', { className: 'export-panel', attrs: { 'aria-label': ko.exportLabel, 'data-testid': 'export-panel' } });
-  const reviewNeeded = state.pages.filter((page) => page.reviewState === 'review-needed').length;
-  const canConvert = Boolean(plan) && reviewNeeded === 0 && ['ready', 'success', 'error'].includes(state.phase);
+  const reviewNeeded = state.pages.filter((page) => page.reviewState === 'review-needed' && !isPendingAnalysisReason(page.reason)).length;
+  const analysisPending = state.pages.some((page) => isPendingAnalysisReason(page.reason));
+  const canConvert = Boolean(plan) && reviewNeeded === 0 && !analysisPending && ['ready', 'success', 'error'].includes(state.phase);
   const convertButton = element('button', {
     className: 'button button-primary',
     text: state.phase === 'processing' ? ko.convertingShort : ko.downloadPdf,

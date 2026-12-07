@@ -8,7 +8,7 @@ import type {
   PageBox,
   PdfBox,
 } from '../types';
-import { detectGutterCardGrid, expandAnalysisRectToFrame, grayBuffer, inkCoverage, INK_COVERAGE_READY, isBlankAnalysisRect, isThinFramePixel, reindexCrops } from './card-grid';
+import { detectGutterCardGrid, expandAnalysisRectToFrame, gapIsWhiteGutter, grayBuffer, inkCoverage, INK_COVERAGE_READY, isBlankAnalysisRect, isThinFramePixel, reindexCrops } from './card-grid';
 
 export interface ProjectionLayoutDetection extends DetectionMetadata {
   reason: string;
@@ -42,11 +42,13 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
   const warnings: DetectionWarning[] = [];
 
   const gutterGrid = detectGutterCardGrid(imageData);
+  const framedGrid = detectFramedGrid(imageData);
+  if (framedGrid && (!gutterGrid || framedGrid.columns * framedGrid.rows > gutterGrid.columns * gutterGrid.rows)) {
+    return gridDetection(framedGrid, imageData, pageBox, render, warnings);
+  }
   if (gutterGrid) {
     return gridDetection(gutterGrid, imageData, pageBox, render, warnings);
   }
-
-  const framedGrid = detectFramedGrid(imageData);
   if (framedGrid) {
     return gridDetection(framedGrid, imageData, pageBox, render, warnings);
   }
@@ -69,13 +71,17 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
     });
   }
 
-  const columns = xRuns.length;
-  const rows = yRuns.length;
-  const rowColumnCounts = yRuns.map((run) => findAxisRuns(projectAxis(profile, 'x', { y: run }), profile.width).length);
-  const columnRowCounts = xRuns.map((run) => findAxisRuns(projectAxis(profile, 'y', { x: run }), profile.height).length);
+  const separatedX = runsSeparatedByWhiteGutter(imageData, 'x', xRuns);
+  const separatedY = runsSeparatedByWhiteGutter(imageData, 'y', yRuns);
+  const axisX = separatedX ? xRuns : [unionAxisRun(xRuns)];
+  const axisY = separatedY ? yRuns : [unionAxisRun(yRuns)];
+  const columns = axisX.length;
+  const rows = axisY.length;
+  const rowColumnCounts = axisY.map((run) => findAxisRuns(projectAxis(profile, 'x', { y: run }), profile.width).length);
+  const columnRowCounts = axisX.map((run) => findAxisRuns(projectAxis(profile, 'y', { x: run }), profile.height).length);
   const mixedContent = rowColumnCounts.some((count) => count !== columns) || columnRowCounts.some((count) => count !== rows);
-  const contentRect = analysisContentRect(xRuns, yRuns);
-  const cropRects = createCropRects(xRuns, yRuns, imageData, pageBox);
+  const contentRect = analysisContentRect(axisX, axisY);
+  const cropRects = createCropRects(axisX, axisY, imageData, pageBox);
   const offCenter = isOffCenter(contentRect, imageData);
   const layoutId = layoutFromProjection(columns, rows);
 
@@ -87,7 +93,7 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
   }
 
   if (mixedContent) {
-    if (shouldTreatMixedContentAsOneUp(xRuns, yRuns, imageData)) {
+    if (shouldTreatMixedContentAsOneUp(axisX, axisY, imageData)) {
       const oneUpXRuns = [fullAxisRun(imageData.width)];
       const oneUpYRuns = [fullAxisRun(imageData.height)];
       const fullPageAnalysisRect = fullImageRect(imageData);
@@ -120,8 +126,8 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
       rows,
       warnings,
       render,
-      xRuns,
-      yRuns,
+      xRuns: axisX,
+      yRuns: axisY,
       cropRects,
       outcome: 'review-needed',
       reason: `Projection profile found mixed ${columns} column by ${rows} row content; review before export.`,
@@ -143,8 +149,8 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
       rows,
       warnings,
       render,
-      xRuns,
-      yRuns,
+      xRuns: axisX,
+      yRuns: axisY,
       cropRects,
       outcome: 'review-needed',
       reason: `Projection profile found unsupported ${columns} column by ${rows} row content; review this page manually.`,
@@ -165,8 +171,8 @@ function detectProjectionLayoutRaw(imageData: ImageData, pageBox: PageBox): Proj
     rows,
     warnings,
     render,
-    xRuns,
-    yRuns,
+    xRuns: axisX,
+    yRuns: axisY,
     cropRects,
     outcome,
     reason:
@@ -307,8 +313,8 @@ interface BoundaryInterval {
 function detectFramedGrid(imageData: ImageData): FrameGridDetection | undefined {
   const verticalLines = findLongStraightLines(imageData, 'x');
   const horizontalLines = findLongStraightLines(imageData, 'y');
-  const xIntervals = selectRepeatedIntervals(verticalLines, imageData.width, [1, 2, 3]);
-  const yIntervals = selectRepeatedIntervals(horizontalLines, imageData.height, [1, 2, 3]);
+  const xIntervals = selectRepeatedIntervals(verticalLines, imageData.width, [1, 2, 3], imageData, 'x');
+  const yIntervals = selectRepeatedIntervals(horizontalLines, imageData.height, [1, 2, 3], imageData, 'y');
   if (xIntervals.length === 0 || yIntervals.length === 0) return undefined;
   if (xIntervals.length === 1 && yIntervals.length === 1) return undefined;
   if (!isSupportedGrid(xIntervals.length, yIntervals.length)) return undefined;
@@ -353,7 +359,7 @@ function compactLineCandidates(candidates: readonly number[]): number[] {
   return groups.map((group) => Math.round((group.start + group.end) / 2));
 }
 
-function selectRepeatedIntervals(lines: readonly number[], axisLength: number, allowedCounts: readonly number[]): BoundaryInterval[] {
+function selectRepeatedIntervals(lines: readonly number[], axisLength: number, allowedCounts: readonly number[], imageData?: ImageData, axis?: 'x' | 'y'): BoundaryInterval[] {
   if (lines.length > MAX_FRAME_LINE_CANDIDATES) return [];
   const intervals: BoundaryInterval[] = [];
   const minSize = axisLength * 0.12;
@@ -379,12 +385,42 @@ function selectRepeatedIntervals(lines: readonly number[], axisLength: number, a
       .sort((a, b) => a.start - b.start || a.end - b.end);
     for (const count of allowedCounts) {
       const group = chooseNonOverlappingIntervals(similar, count);
-      if (group.length === count && intervalGroupScore(group) > intervalGroupScore(best)) {
-        best = group;
-      }
+      if (group.length !== count) continue;
+      if (imageData && axis && !groupHasWhiteGutters(group, imageData, axis)) continue;
+      if (intervalGroupScore(group) > intervalGroupScore(best)) best = group;
     }
   }
   return best;
+}
+
+function groupHasWhiteGutters(group: readonly BoundaryInterval[], imageData: ImageData, axis: 'x' | 'y'): boolean {
+  if (group.length < 2) return true;
+  const ordered = [...group].sort((a, b) => a.start - b.start);
+  for (let index = 1; index < ordered.length; index += 1) {
+    const previous = ordered[index - 1]!;
+    const current = ordered[index]!;
+    if (!gapIsWhiteGutter(imageData, axis, previous.end, current.start)) return false;
+    const sizeRatio = Math.max(previous.size, current.size) / Math.max(1, Math.min(previous.size, current.size));
+    if (sizeRatio > 1.35) return false;
+  }
+  return true;
+}
+
+function runsSeparatedByWhiteGutter(imageData: ImageData, axis: 'x' | 'y', runs: readonly DetectionAxisRun[]): boolean {
+  if (runs.length < 2) return true;
+  const ordered = [...runs].sort((a, b) => a.start - b.start);
+  for (let index = 1; index < ordered.length; index += 1) {
+    const previous = ordered[index - 1]!;
+    const current = ordered[index]!;
+    if (!gapIsWhiteGutter(imageData, axis, previous.end, current.start)) return false;
+  }
+  return true;
+}
+
+function unionAxisRun(runs: readonly DetectionAxisRun[]): DetectionAxisRun {
+  const start = Math.min(...runs.map((run) => run.start));
+  const end = Math.max(...runs.map((run) => run.end));
+  return { start, end, center: start + (end - start) / 2, meanDensity: 1, peakDensity: 1 };
 }
 
 function chooseNonOverlappingIntervals(intervals: readonly BoundaryInterval[], count: number): BoundaryInterval[] {

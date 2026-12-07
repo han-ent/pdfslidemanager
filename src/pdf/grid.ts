@@ -208,13 +208,22 @@ export function createDetectedPagePlan(pageIndex: number, pageBox: PageBox | Pdf
   const orderedVisualCropRects = orderVisualRectsByReadingOrder(visualCropRects, readingOrder).map((visualRect, index) =>
     withOrderedGridMetadata(visualRect, index, grid),
   );
-  const canProjectDetectedCrops =
-    detected.confidence !== 'low' &&
-    detected.confidence !== 'review-needed' &&
-    detected.reviewState !== 'review-needed' &&
-    visualCropRects.length > 0;
-  const cropBoxes = canProjectDetectedCrops ? cropBoxesFromVisualRects(pageIndex, normalizedPageBox, orderedVisualCropRects, grid) : [];
-  const reviewState = canProjectDetectedCrops ? (detected.reviewState ?? 'ready') : 'review-needed';
+  const hasDetectedCrops = orderedVisualCropRects.length > 0;
+  const reviewRequested =
+    !hasDetectedCrops ||
+    detected.reviewState === 'review-needed' ||
+    detected.confidence === 'review-needed' ||
+    detected.confidence === 'low';
+  let cropBoxes: CropBox[] = [];
+  if (hasDetectedCrops) {
+    try {
+      cropBoxes = cropBoxesFromVisualRects(pageIndex, normalizedPageBox, orderedVisualCropRects, grid);
+    } catch {
+      cropBoxes = [];
+    }
+  }
+  const canProjectDetectedCrops = cropBoxes.length > 0;
+  const reviewState = reviewRequested || !canProjectDetectedCrops ? 'review-needed' : (detected.reviewState ?? 'ready');
   const detectionOutcome = canProjectDetectedCrops
     ? (detected.detection?.outcome ?? (cropBoxes.length === 1 ? 'one-up' : 'detected-grid'))
     : 'review-needed';
@@ -389,6 +398,7 @@ export function cloneCropTemplate(template: CropTemplate): CropTemplate {
   };
   if (template.layoutId) cloned.layoutId = template.layoutId;
   if (template.label) cloned.label = template.label;
+  if (template.unit) cloned.unit = template.unit;
   return cloned;
 }
 
@@ -436,11 +446,15 @@ export function validateSavedLayoutName(
 export function createCropTemplateFromPage(page: PagePlan): CropTemplate {
   if (page.reviewState === 'review-needed') throw new RangeError(ko.reviewCannotSave);
   if (page.cropBoxes.length === 0) throw new RangeError(ko.noCropsToSave);
+  const visualSize = visualPageSize(page.pageBox, page.pageBox.rotation ?? 0);
   const rects = page.cropBoxes.map((cropBox, index) => {
     const visualRect = pdfBoxToVisualRect(cropBox, page.pageBox);
     const order = cropBox.order || index + 1;
     return {
-      ...visualRect,
+      x: visualRect.x / visualSize.width,
+      y: visualRect.y / visualSize.height,
+      width: visualRect.width / visualSize.width,
+      height: visualRect.height / visualSize.height,
       order,
       label: cropBox.label || String(order),
       row: cropBox.row,
@@ -456,6 +470,7 @@ export function createCropTemplateFromPage(page: PagePlan): CropTemplate {
     columns,
     rows,
     readingOrder: page.grid.readingOrder ?? 'row-major',
+    unit: 'ratio',
     rects,
   };
 }
@@ -594,8 +609,22 @@ export function deleteSavedLayoutTemplate(savedLayouts: readonly SavedLayoutTemp
 }
 
 function scaleTemplateToPage(template: CropTemplate, sourcePageBox: PageBox, targetPageBox: PageBox): CropTemplate {
-  const sourceSize = visualPageSize(sourcePageBox, sourcePageBox.rotation ?? 0);
   const targetSize = visualPageSize(targetPageBox, targetPageBox.rotation ?? 0);
+  if (template.unit === 'ratio') {
+    const { unit: _unit, ...rest } = template;
+    void _unit;
+    return {
+      ...rest,
+      rects: template.rects.map((rect) => ({
+        ...rect,
+        x: roundPoint(rect.x * targetSize.width),
+        y: roundPoint(rect.y * targetSize.height),
+        width: roundPoint(rect.width * targetSize.width),
+        height: roundPoint(rect.height * targetSize.height),
+      })),
+    };
+  }
+  const sourceSize = visualPageSize(sourcePageBox, sourcePageBox.rotation ?? 0);
   const scaleX = targetSize.width / sourceSize.width;
   const scaleY = targetSize.height / sourceSize.height;
   return {
@@ -712,7 +741,7 @@ export function applySavedLayoutTemplateToPageRange(
 ): PagePlan[] {
   if (savedLayout.template.rects.length === 0) throw new RangeError(ko.savedNoCrops);
   const sourcePage = pages[savedLayout.sourcePageIndex];
-  if (!sourcePage) {
+  if (savedLayout.template.unit !== 'ratio' && !sourcePage) {
     throw new RangeError(ko.savedSourceOutside(savedLayout.sourcePageIndex + 1, pages.length));
   }
 
@@ -721,7 +750,7 @@ export function applySavedLayoutTemplateToPageRange(
   for (const index of indexes) {
     const page = pages[index];
     if (!page) throw new RangeError(ko.pageIndexOutside(index + 1));
-    updates.set(index, applySavedLayoutTemplateToPage(page, savedLayout, sourcePage.pageBox));
+    updates.set(index, applySavedLayoutTemplateToPage(page, savedLayout, sourcePage?.pageBox ?? page.pageBox));
   }
 
   return pages.map((page, index) => updates.get(index) ?? page);

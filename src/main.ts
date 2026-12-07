@@ -1,11 +1,13 @@
 import './styles.css';
 import { applyDocumentLocale, getLocale, ko, setLocale, subscribeLocale, type LocaleId } from './i18n';
 import { createSplitPdf } from './pdf/convert';
-import { applyCropBoxOverride, applyCropTemplateToPageRange, applyLayoutToPageRange, applyOutputCropBoxesOverride, buildConversionPlan, createDetectedPagePlan, pageNumbersWithSameInitialLayout, updatePageLayout } from './pdf/grid';
-import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, type LayoutSuggestion } from './pdf/layout-detect';
+import { applyCropBoxOverride, applyCropTemplateToPageRange, applyLayoutToPageRange, applyOutputCropBoxesOverride, buildConversionPlan, createDetectedPagePlan, pageNumbersWithSameInitialLayout, pdfBoxToVisualRect, updatePageLayout } from './pdf/grid';
+import { suggestLayoutForPdfPage, suggestLayoutFromPageBox, suggestVectorLayout, type LayoutSuggestion } from './pdf/layout-detect';
 import { readPdfFile, type LoadedPdf } from './pdf/load';
 import { omitBlankManualCells } from './pdf/card-grid';
+import { detectVectorGridOnPage, type VectorGridDetection } from './pdf/vector-grid';
 import { ANALYSIS_TARGET_WIDTH, renderPdfPageForAnalysisWithMetadata, renderPdfPageToCanvas } from './pdf/render';
+import { readSavedLayouts, writeSavedLayouts } from './state/saved-layout-storage';
 import { initialState, reducer, type AppState } from './state/store';
 import type { AnalysisRenderMetadata, DetectionSource, LayoutPresetId, PagePlan } from './types';
 import { createAttributionFooter } from './ui/attribution';
@@ -15,7 +17,7 @@ import { createExportPanel, describeExportDisabledReason, installNoUploadNetwork
 import { createInspectorPanel, type InspectorDraft } from './ui/page-range-editor';
 import { DEFAULT_COMPARE_POSITION } from './ui/compare-slider';
 import { createPaneDivider, DEFAULT_INSPECTOR_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, rowPreviewBounds, type PaneBounds, type PaneDividerHandle } from './ui/pane-divider';
-import { createPreviewStage, createThumbnailRail, naturalPreviewCssHeight, renderCompareCanvases, renderExpectedOutputPreviews, sharpenCropPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
+import { createPreviewStage, createThumbnailRail, isPendingAnalysisReason, naturalPreviewCssHeight, renderCompareCanvases, renderExpectedOutputPreviews, sharpenCropPreviews, syncPreviewSurfaceToCanvas, syncThumbnailRailScroll, type PreviewCropBoxChange, type PreviewCropBoxesChange, type PreviewCropSelection } from './ui/preview';
 
 declare global {
   interface Window {
@@ -50,6 +52,7 @@ let renderGeneration = 0;
 let railScrollTop = 0;
 let previousSelectedPageIndex = -1;
 let inspectorDraft: InspectorDraft = { scope: 'page', range: '', menuOpen: false };
+const checkedPages = new Set<number>();
 let inspectorWidth = DEFAULT_INSPECTOR_WIDTH;
 let previewHeight = 0;
 let comparePosition = DEFAULT_COMPARE_POSITION;
@@ -57,6 +60,7 @@ let compareCropIndex = 0;
 let paneHandle: PaneDividerHandle | null = null;
 
 function resetTransientUi(): void {
+  checkedPages.clear();
   railScrollTop = 0;
   previousSelectedPageIndex = -1;
   inspectorDraft = { scope: 'page', range: '', menuOpen: false };
@@ -66,9 +70,36 @@ function resetTransientUi(): void {
   compareCropIndex = 0;
 }
 
-function dispatch(action: Parameters<typeof reducer>[1]): void {
+function dispatch(action: Parameters<typeof reducer>[1], options?: { preservePreview?: boolean }): void {
+  const previousSelection = state.selectedPageIndex;
   state = reducer(state, action);
+  if (action.type === 'save-saved-layout' || action.type === 'rename-saved-layout' || action.type === 'update-saved-layout' || action.type === 'delete-saved-layout') {
+    writeSavedLayouts(state.savedLayouts);
+  }
+  const keepPreview = Boolean(options?.preservePreview)
+    && state.selectedPageIndex === previousSelection
+    && Boolean(app.querySelector('[data-testid="pdf-canvas"]'));
+  if (keepPreview) {
+    refreshAnalysisChrome();
+    return;
+  }
   renderApp();
+}
+
+function refreshAnalysisChrome(): void {
+  const status = app.querySelector<HTMLElement>('[data-testid="status-region"]');
+  if (status) status.textContent = state.statusMessage;
+  app.querySelectorAll<HTMLButtonElement>('.thumbnail-button').forEach((button, index) => {
+    const page = state.pages[index];
+    if (!page) return;
+    button.classList.toggle('is-review', page.reviewState === 'review-needed' && !isPendingAnalysisReason(page.reason));
+  });
+  const convert = app.querySelector<HTMLButtonElement>('[data-testid="convert-button"]');
+  if (convert) {
+    const pending = state.pages.some((page) => isPendingAnalysisReason(page.reason));
+    const review = state.pages.some((page) => page.reviewState === 'review-needed');
+    convert.disabled = pending || review || !state.plan;
+  }
 }
 
 function renderApp(): void {
@@ -118,7 +149,13 @@ function renderApp(): void {
     createThumbnailRail({
       pages: state.pages,
       selectedPageIndex: state.selectedPageIndex,
+      checkedPageIndexes: checkedPages,
       onSelectPage: (pageIndex) => dispatch({ type: 'select-page', pageIndex }),
+      onTogglePageCheck: (pageIndex) => {
+        if (checkedPages.has(pageIndex)) checkedPages.delete(pageIndex);
+        else checkedPages.add(pageIndex);
+        renderApp();
+      },
     }),
     createPreviewStage(selectedPage, {
       selectedCropIndex: compareCropIndex,
@@ -138,6 +175,7 @@ function renderApp(): void {
         selectedSavedLayoutId: state.selectedSavedLayoutId ?? '',
         saveCurrentLayoutDisabledReason: getSaveCurrentLayoutDisabledReason(selectedPage),
         similarPageRange: similarPageRange(),
+        checkedPageRange: checkedPageRange(),
         draft: inspectorDraft,
         onDraftChange: (draft) => {
           inspectorDraft = draft;
@@ -273,49 +311,96 @@ async function handleFile(file: File): Promise<void> {
     }
     revokeObjectUrl();
     loadedPdf = await readPdfFile(file);
-    const pages = await buildInitialPagePlans(loadedPdf);
-    const initialPages = clonePagePlans(pages);
-    const plan = buildConversionPlan(file.name, pages, loadedPdf.bytes.byteLength);
-    dispatch({
-      type: 'loaded',
-      sourceFileName: file.name,
-      sourceByteLength: loadedPdf.bytes.byteLength,
-      sourceHash: loadedPdf.sourceHash,
-      pages,
-      initialPages,
-      plan,
-    });
+    await buildInitialPagePlans(loadedPdf, file.name);
   } catch (error) {
     dispatch({ type: 'error', message: getErrorMessage(error) });
   }
 }
 
-async function buildInitialPagePlans(pdf: LoadedPdf): Promise<PagePlan[]> {
-  const pages: PagePlan[] = [];
-  for (let index = 0; index < pdf.pageBoxes.length; index += 1) {
-    const pageBox = pdf.pageBoxes[index];
-    if (!pageBox) continue;
-    dispatch({ type: 'loading', message: ko.analyzingPage(index + 1, pdf.pageBoxes.length) });
-    try {
-      const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, ANALYSIS_TARGET_WIDTH);
-      const suggestion = await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox);
-      try {
-        await pdf.pdfJsDocument.cleanup?.();
-      } catch {
-        // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
-      }
-      pages.push(createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata));
-    } catch {
-      const suggestion = suggestLayoutFromPageBox(pageBox);
-      pages.push(createDetectedPlanFromSuggestion(index, pageBox, {
-        ...suggestion,
-        confidence: 'review-needed',
-        reviewState: 'review-needed',
-        reason: ko.analysisFailed(suggestion.reason),
-      }, 'analysis-failed'));
+async function buildInitialPagePlans(pdf: LoadedPdf, sourceFileName: string): Promise<void> {
+  const total = pdf.pageBoxes.length;
+  const pages: PagePlan[] = pdf.pageBoxes.map((pageBox, index) => pendingAnalysisPlan(index, pageBox, total));
+  if (pages.length === 0) return;
+  pages[0] = await analyzePagePlan(pdf, 0, pages[0]!.pageBox);
+  const reveal = (statusMessage: string, finished = false): void => {
+    const plan = buildConversionPlan(sourceFileName, pages, pdf.bytes.byteLength);
+    if (state.phase !== 'ready') {
+      dispatch({
+        type: 'loaded',
+        sourceFileName,
+        sourceByteLength: pdf.bytes.byteLength,
+        sourceHash: pdf.sourceHash,
+        pages: pages.slice(),
+        initialPages: clonePagePlans(pages),
+        plan,
+        statusMessage,
+      });
+      return;
     }
+    dispatch({
+      type: 'update-pages',
+      pages: pages.slice(),
+      plan,
+      statusMessage,
+      ...(finished ? { initialPages: clonePagePlans(pages) } : {}),
+    }, { preservePreview: !finished });
+  };
+  reveal(total > 1 ? ko.analyzingPage(1, total) : ko.layoutsReady, total <= 1);
+  for (let index = 1; index < pages.length; index += 1) {
+    const pageBox = pages[index]?.pageBox;
+    if (!pageBox || loadedPdf !== pdf) return;
+    pages[index] = await analyzePagePlan(pdf, index, pageBox);
+    if (loadedPdf !== pdf) return;
+    reveal(ko.analyzingPage(index + 1, total));
   }
-  return pages;
+  if (loadedPdf !== pdf) return;
+  reveal(ko.layoutsReady, true);
+}
+
+async function analyzePagePlan(pdf: LoadedPdf, index: number, pageBox: PagePlan['pageBox']): Promise<PagePlan> {
+  try {
+    const vectorSuggestion = await suggestVectorLayout(pdf.pdfJsDocument, index + 1, pageBox);
+    if (vectorSuggestion) {
+      return createDetectedPlanFromSuggestion(index, pageBox, vectorSuggestion, 'projection-profile');
+    }
+    const analysis = await renderPdfPageForAnalysisWithMetadata(pdf.pdfJsDocument, index + 1, ANALYSIS_TARGET_WIDTH);
+    const suggestion = await suggestLayoutForPdfPage(pdf.pdfJsDocument, index + 1, analysis.imageData, pageBox);
+    try {
+      await pdf.pdfJsDocument.cleanup?.();
+    } catch {
+      // Cleanup only frees decoded page data. A rejected cleanup must not surface as a console error.
+    }
+    return createDetectedPlanFromSuggestion(index, pageBox, suggestion, 'projection-profile', analysis.metadata);
+  } catch {
+    const suggestion = suggestLayoutFromPageBox(pageBox);
+    return createDetectedPlanFromSuggestion(index, pageBox, {
+      ...suggestion,
+      confidence: 'review-needed',
+      reviewState: 'review-needed',
+      reason: ko.analysisFailed(suggestion.reason),
+    }, 'analysis-failed');
+  }
+}
+
+function pendingAnalysisPlan(index: number, pageBox: PagePlan['pageBox'], total: number): PagePlan {
+  return {
+    pageIndex: index,
+    pageNumber: index + 1,
+    layoutId: 'one-up',
+    layout: 'one-up',
+    grid: { columns: 1, rows: 1, readingOrder: 'row-major' },
+    pageBox,
+    boxes: { mediaBox: pageBox },
+    cropBoxes: [],
+    crops: [],
+    confidence: 'review-needed',
+    reviewState: 'review-needed',
+    reason: ko.analyzingPage(index + 1, total),
+    score: 0,
+    overridden: false,
+    origin: 'detected',
+    cropOptions: { margin: {}, gutter: {} },
+  };
 }
 
 function createDetectedPlanFromSuggestion(
@@ -432,7 +517,43 @@ function handleLayoutChange(layoutId: LayoutPresetId): void {
   void dropBlankManualCells([pageIndex], layoutId);
 }
 
+function checkedPageRange(): string {
+  return [...checkedPages].sort((a, b) => a - b).map((index) => String(index + 1)).join(',');
+}
+
+function snapManualCropsToVector(page: PagePlan, vector: VectorGridDetection): PagePlan {
+  const snapped = createDetectedPagePlan(page.pageIndex, page.pageBox, {
+    layoutId: page.layoutId,
+    grid: page.grid,
+    confidence: 'high',
+    reviewState: 'ready',
+    reason: `${page.reason} Crops follow the detected card frames.`,
+    score: 1,
+    source: 'manual',
+    visualCropRects: vector.crops.map((crop, index) => {
+      const visual = pdfBoxToVisualRect(crop, page.pageBox);
+      return {
+        ...visual,
+        order: index + 1,
+        label: String(index + 1),
+        row: crop.row,
+        column: crop.column,
+        analysisRect: visual,
+      };
+    }),
+  });
+  return { ...snapped, overridden: true, origin: 'manual', reviewState: 'ready', confidence: 'high' };
+}
+
+function cropSignature(crops: readonly { x: number; y: number; width: number; height: number }[]): string {
+  return crops.map((crop) => [crop.x, crop.y, crop.width, crop.height].map((value) => value.toFixed(2)).join(',')).join('|');
+}
+
 function handleApplyRange(range: string, layoutId: LayoutPresetId): void {
+  if (!range.trim()) {
+    dispatch({ type: 'error', message: ko.noCheckedPages });
+    return;
+  }
   try {
     const nextPages = applyLayoutToPageRange(state.pages, range, layoutId);
     const changed = nextPages.flatMap((page, index) => (page !== state.pages[index] ? [index] : []));
@@ -453,12 +574,22 @@ async function dropBlankManualCells(pageIndexes: readonly number[], layoutId: La
     if (!page || page.layoutId !== layoutId || page.origin !== 'manual') continue;
     if (page.grid.columns * page.grid.rows <= 1) continue;
     try {
-      const analysis = await renderPdfPageForAnalysisWithMetadata(loadedPdf.pdfJsDocument, page.pageNumber, ANALYSIS_TARGET_WIDTH);
+      const pdfPage = await loadedPdf.pdfJsDocument.getPage(page.pageNumber);
+      const vector = await detectVectorGridOnPage(pdfPage, page.pageBox);
       if (generation !== renderGeneration) return;
       const current = state.pages[pageIndex];
       if (!current || current.layoutId !== layoutId || current.origin !== 'manual') continue;
-      const next = omitBlankManualCells(current, analysis.imageData);
-      if (next.cropBoxes.length !== current.cropBoxes.length) updates.set(pageIndex, next);
+      if (vector?.kind === 'grid' && vector.columns === current.grid.columns && vector.rows === current.grid.rows) {
+        const snapped = snapManualCropsToVector(current, vector);
+        if (cropSignature(snapped.cropBoxes) !== cropSignature(current.cropBoxes)) updates.set(pageIndex, snapped);
+        continue;
+      }
+      const analysis = await renderPdfPageForAnalysisWithMetadata(loadedPdf.pdfJsDocument, page.pageNumber, ANALYSIS_TARGET_WIDTH);
+      if (generation !== renderGeneration) return;
+      const latest = state.pages[pageIndex];
+      if (!latest || latest.layoutId !== layoutId || latest.origin !== 'manual') continue;
+      const next = omitBlankManualCells(latest, analysis.imageData);
+      if (next.cropBoxes.length !== latest.cropBoxes.length) updates.set(pageIndex, next);
     } catch {
       // Keep the manual grid when the page cannot be re-read.
     }
@@ -477,6 +608,10 @@ function similarPageRange(): string {
 }
 
 function handleApplyCurrentTemplateToRange(range: string): void {
+  if (!range.trim()) {
+    dispatch({ type: 'error', message: ko.noCheckedPages });
+    return;
+  }
   const selectedPage = state.pages[state.selectedPageIndex];
   if (!selectedPage) return;
   try {
@@ -586,6 +721,10 @@ function handleDeleteSavedLayout(layoutId: string): void {
 }
 
 function handleApplySavedLayout(range: string, layoutId: string): void {
+  if (!range.trim()) {
+    dispatch({ type: 'error', message: ko.noCheckedPages });
+    return;
+  }
   try {
     dispatch({ type: 'apply-saved-layout', savedLayoutId: layoutId, range });
   } catch (error) {
@@ -708,5 +847,10 @@ window.addEventListener('resize', () => {
     paneHandle?.sync();
   });
 });
+
+const storedLayouts = readSavedLayouts();
+if (storedLayouts.length > 0) {
+  state = reducer(state, { type: 'hydrate-saved-layouts', savedLayouts: storedLayouts });
+}
 
 renderApp();

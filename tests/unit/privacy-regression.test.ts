@@ -12,11 +12,11 @@ const PACKAGE_LOCK = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package-lock.js
 };
 
 describe('privacy and dependency regression guardrails', () => {
-  it('keeps saved layouts session-only and limits localStorage to the language preference', () => {
+  it('stores crop-layout ratios in localStorage and keeps the PDF itself out of browser storage', () => {
     expect(findForbiddenSourceMatches([/\bsessionStorage\b/, /\bindexedDB\b/, /\bcaches\s*\./])).toEqual([]);
     const localStorageHits = findForbiddenSourceMatches([/\blocalStorage\b/]);
-    expect(localStorageHits.every((hit) => hit.startsWith('src/i18n/locale.ts:'))).toBe(true);
-    expect(localStorageHits.length).toBeGreaterThan(0);
+    expect(localStorageHits.every((hit) => hit.startsWith('src/i18n/locale.ts:') || hit.startsWith('src/state/saved-layout-storage.ts:'))).toBe(true);
+    expect(localStorageHits.some((hit) => hit.startsWith('src/state/saved-layout-storage.ts:'))).toBe(true);
   });
 
   it('does not add cloud or AI SDK imports to the app source', () => {

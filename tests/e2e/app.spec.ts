@@ -219,12 +219,14 @@ test('saves, renames, updates, reapplies, deletes, and exports a session-local s
   await selectPreviewPage(page, 3);
   await expectSelectedPageCropLayout(page, 3, 'two-by-two', 4);
 
-  expect(await readBrowserStorageSnapshot(page)).toEqual({
-    cacheKeys: [],
-    indexedDbNames: [],
-    localStorageKeys: [],
-    sessionStorageKeys: [],
-  });
+  const storage = await readBrowserStorageSnapshot(page);
+  expect(storage.cacheKeys).toEqual([]);
+  expect(storage.indexedDbNames).toEqual([]);
+  expect(storage.sessionStorageKeys).toEqual([]);
+  expect(storage.localStorageKeys).toEqual(['pdfslidemanager.cropLayouts']);
+  const storedLayouts = await page.evaluate(() => localStorage.getItem('pdfslidemanager.cropLayouts') ?? '');
+  expect(storedLayouts).toContain('"unit":"ratio"');
+  expect(storedLayouts).not.toContain('%PDF');
 
   await openSavedMenu(page);
   await page.getByTestId('delete-saved-layout-button').click();

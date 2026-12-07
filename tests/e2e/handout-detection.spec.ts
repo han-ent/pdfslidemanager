@@ -58,6 +58,23 @@ test('does not let the sticky header cover the preview on a phone', async ({ pag
     return Math.max(0, header.bottom - stage.top);
   });
   expect(overlap).toBeLessThan(1);
+  const rail = await page.evaluate(() => {
+    const list = document.querySelector('.thumbnail-list');
+    const rail = document.querySelector('.thumbnail-rail');
+    const stage = document.querySelector('.preview-stage');
+    if (!list || !rail || !stage) return null;
+    const listStyle = getComputedStyle(list);
+    return {
+      display: listStyle.display,
+      direction: listStyle.flexDirection,
+      railHeight: rail.getBoundingClientRect().height,
+      stageTop: stage.getBoundingClientRect().top,
+    };
+  });
+  expect(rail?.display).toBe('flex');
+  expect(rail?.direction).toBe('row');
+  expect(rail?.railHeight ?? 999).toBeLessThan(90);
+  expect(rail?.stageTop ?? 999).toBeLessThan(320);
   await mkdir('/opt/cursor/artifacts', { recursive: true });
   await page.screenshot({ path: '/opt/cursor/artifacts/handout-phone.png', fullPage: true });
 });
